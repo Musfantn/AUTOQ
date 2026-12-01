@@ -53,7 +53,7 @@ from dashboard import Dashboard
 from chat_service import ChatService, is_message_relevant_for_room
 from chat_window import ChatWindow, ChatToastPopup
 from version import APP_VERSION, parse_semver, is_newer_version
-from updater import compute_file_sha256, UpdateDialog, AdminPublishUpdateDialog
+from updater import compute_file_sha256, UpdateDialog, AdminPublishUpdateDialog, _build_upgrade_batch_script
 from user_guide_dialog import UserGuideDialog
 
 
@@ -333,11 +333,17 @@ class Test06_AdminSeasonalShiftsAndAuth(unittest.TestCase):
     def test_admin_password_cloud_roundtrip(self):
         orig_pwd = firestore_queue.get_admin_password()
         try:
-            self.assertTrue(firestore_queue.set_admin_password("999"))
+            ok = firestore_queue.set_admin_password("999")
+            if not ok:
+                if firestore_client.is_quota_exceeded():
+                    self.skipTest("Firestore Spark đang vượt hạn mức trong ngày (HTTP 429).")
+                self.fail("set_admin_password('999') thất bại không do HTTP 429.")
             self.assertEqual(firestore_queue.get_admin_password(), "999")
         finally:
-            firestore_queue.set_admin_password(orig_pwd or "123")
-        self.assertEqual(firestore_queue.get_admin_password(), orig_pwd or "123")
+            if not firestore_client.is_quota_exceeded():
+                firestore_queue.set_admin_password(orig_pwd or "123")
+        if not firestore_client.is_quota_exceeded():
+            self.assertEqual(firestore_queue.get_admin_password(), orig_pwd or "123")
 
 
 class Test07_SQLiteConcurrencyAndGUIComponents(unittest.TestCase):
@@ -562,6 +568,283 @@ class Test09_AutoUpdateAndVersionCheck(unittest.TestCase):
         guide = UserGuideDialog()
         self.assertEqual(guide.tabs.count(), 4)
         guide.close()
+
+    def test_upgrade_batch_script_has_taskkill_and_elevation(self):
+        script = _build_upgrade_batch_script(
+            r"C:\Temp\AUTOQ Setup\AUTOQ_Setup_v7.2.0.exe",
+            r"C:\Program Files (x86)\AUTOQ\RadiologyQueue.exe",
+            r"C:\Temp\AUTOQ Update\install.log",
+        )
+        self.assertIn("taskkill /F /IM RadiologyQueue.exe /T", script)
+        self.assertIn("taskkill /F /IM AdminQueue.exe /T", script)
+        self.assertIn("-Verb RunAs -Wait", script)
+        self.assertIn("/VERYSILENT", script)
+
+
+class Test10_FirestoreQuotaProtectionAndSyncSafety(unittest.TestCase):
+    """Kiểm thử cơ chế chống vượt quota HTTP 429, chặn ghi đè 429 và bảo vệ dữ liệu local khi sync rỗng."""
+
+    def setUp(self):
+        firestore_client.reset_quota_backoff()
+
+    def tearDown(self):
+        firestore_client.reset_quota_backoff()
+
+    def test_http_429_raises_firestore_error_and_triggers_circuit_breaker(self):
+        import io
+        import urllib.error
+        from unittest.mock import patch
+        from firestore_sync import fetch_all_personnel
+
+        def fake_429(*_args, **_kwargs):
+            raise urllib.error.HTTPError(
+                url="https://firestore.googleapis.com/v1/projects/tasksched/databases/(default)/documents/personnel",
+                code=429,
+                msg="Too Many Requests",
+                hdrs=None,
+                fp=io.BytesIO(b'{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}'),
+            )
+
+        with patch("urllib.request.urlopen", side_effect=fake_429) as mock_open:
+            with self.assertRaises(firestore_client.FirestoreError) as ctx:
+                fetch_all_personnel(raise_on_error=True)
+
+            self.assertEqual(ctx.exception.status_code, 429)
+            self.assertTrue(ctx.exception.is_quota)
+            self.assertTrue(firestore_client.is_quota_exceeded())
+
+            mock_open.reset_mock()
+            # Gọi đọc ngầm khi đang trong thời gian cooldown -> KHÔNG được gửi HTTP request nào
+            res = firestore_client.firestore_list("autoq_queues")
+            self.assertEqual(res, [])
+            self.assertEqual(mock_open.call_count, 0)
+
+    def test_get_room_queue_no_phantom_write_on_429_or_error(self):
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch.object(firestore_queue, "get_db_dir", return_value=tmp_dir):
+                seed_q = firestore_queue._new_queue("1")
+                seed_q["last_number"] = 7
+                firestore_queue._save_local_cache("1", seed_q)
+
+                with patch.object(firestore_queue, "firestore_get_status", return_value=("quota", None)), \
+                     patch.object(firestore_queue, "firestore_set") as mock_set:
+                    q = firestore_queue.get_room_queue("1")
+                    self.assertEqual(q["last_number"], 7)
+                    self.assertEqual(mock_set.call_count, 0, "Không được gọi firestore_set khi gặp HTTP 429!")
+
+    def test_oncall_manager_preserves_doctors_on_empty_sync(self):
+        import tempfile
+        from unittest.mock import patch
+        import oncall_manager
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch.object(oncall_manager, "get_db_dir", return_value=tmp_dir):
+                mgr = OnCallManager()
+                try:
+                    mgr.add("BS. Nguyễn Việt Phương", "0987806143")
+                    mgr.add("BS. Lê Văn Linh", "0327815067")
+                    self.assertEqual(len(mgr.get_all()), 2)
+
+                    res = mgr.sync_from_firestore([])
+                    self.assertTrue(res.get("skipped_empty"))
+                    self.assertEqual(res.get("total"), 2)
+                    self.assertEqual(len(mgr.get_all()), 2, "Không được xóa trắng danh sách BS khi Firestore trả về rỗng!")
+                finally:
+                    mgr.conn.close()
+
+
+class Test11_SpeakerSignalAndUnicastHub(unittest.TestCase):
+    """Kiểm thử kết hợp 1-Doc Firestore Signal (updateMask) và UDP Unicast xuyên VLAN tới IP Trạm Loa P.2."""
+
+    def setUp(self):
+        firestore_client.reset_quota_backoff()
+
+    def tearDown(self):
+        firestore_client.reset_quota_backoff()
+
+    def test_firestore_patch_fields_uses_update_mask(self):
+        from unittest.mock import patch, MagicMock
+
+        captured_reqs = []
+
+        class FakeResp:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=10):
+            captured_reqs.append(req)
+            return FakeResp()
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            ok = firestore_client.firestore_patch_fields(
+                "autoq_queues/speaker_signal",
+                {"r_1": {"stt": "024", "room": "1"}},
+            )
+            self.assertTrue(ok)
+            self.assertEqual(len(captured_reqs), 1)
+            self.assertEqual(captured_reqs[0].get_method(), "PATCH")
+            self.assertIn("updateMask.fieldPaths=r_1", captured_reqs[0].full_url)
+
+    def test_broadcast_speaker_event_unicast_and_cloud_signal(self):
+        from unittest.mock import patch, MagicMock
+        import speaker_hub
+
+        sent_packets = []
+        done_evt = threading.Event()
+        cloud_calls = []
+
+        class FakeSock:
+            def setsockopt(self, *args):
+                pass
+            def settimeout(self, t):
+                pass
+            def sendto(self, data, addr):
+                sent_packets.append((json.loads(data.decode("utf-8")), addr))
+            def close(self):
+                pass
+
+        def fake_publish(room_number, room_name, stt, event_id=""):
+            cloud_calls.append((room_number, room_name, stt, event_id))
+            done_evt.set()
+            return True
+
+        with patch("speaker_hub.socket.socket", return_value=FakeSock()), \
+             patch("speaker_hub.publish_speaker_signal", side_effect=fake_publish):
+            ev_id = speaker_hub.broadcast_speaker_event(
+                "1", "PHÒNG SIÊU ÂM 1", "024", hub_ip="192.168.10.52"
+            )
+            self.assertTrue(ev_id.startswith("1_"))
+            self.assertTrue(done_evt.wait(timeout=2.0), "Luồng broadcast chưa hoàn tất đúng hạn")
+
+        target_ips = [addr[0] for _, addr in sent_packets]
+        self.assertIn("255.255.255.255", target_ips)
+        self.assertIn("172.16.255.255", target_ips)
+        self.assertIn("127.0.0.1", target_ips)
+        self.assertIn("192.168.10.52", target_ips)
+        self.assertTrue(all(addr[1] == speaker_hub.UDP_PORT for _, addr in sent_packets))
+        self.assertEqual(sent_packets[0][0]["event_id"], ev_id)
+        self.assertEqual(cloud_calls, [("1", "PHÒNG SIÊU ÂM 1", "024", ev_id)])
+
+        # Khi không truyền hub_ip -> tự động dùng IP mặc định Phòng 2 (172.16.101.52) và broadcast 172.16.255.255
+        sent_packets.clear()
+        cloud_calls.clear()
+        done_evt.clear()
+        with patch("speaker_hub.socket.socket", return_value=FakeSock()), \
+             patch("speaker_hub.publish_speaker_signal", side_effect=fake_publish):
+            ev_id_def = speaker_hub.broadcast_speaker_event("3", "PHÒNG SIÊU ÂM 3", "009")
+            self.assertTrue(done_evt.wait(timeout=2.0))
+        def_ips = [addr[0] for _, addr in sent_packets]
+        self.assertIn("172.16.101.52", def_ips)
+        self.assertIn("172.16.255.255", def_ips)
+        self.assertEqual(cloud_calls, [("3", "PHÒNG SIÊU ÂM 3", "009", ev_id_def)])
+
+    def test_speaker_hub_signal_doc_cold_start_and_dedup(self):
+        tts = TTSService()
+        tts.set_enabled(False)
+        hub = CentralSpeakerHub(tts, local_room="2")
+
+        received = []
+        hub.remote_call_received.connect(lambda r, rn, s: received.append((r, rn, s)))
+
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        now_ts = time.time()
+
+        # 1. Cold-start signal: KHÔNG được phát loa số cũ
+        hub._process_signal_doc(
+            {
+                "hub_ip": "192.168.1.52",
+                "r_tmh": {
+                    "room": "tmh",
+                    "room_name": "PHÒNG NỘI SOI TAI MŨI HỌNG",
+                    "stt": "010",
+                    "event_id": "tmh_old",
+                    "ts": now_ts,
+                    "date": today_str,
+                },
+            },
+            is_cold_start=True,
+        )
+        QCoreApplication.processEvents()
+        self.assertEqual(len(received), 0)
+
+        # 2. Tín hiệu mới từ Phòng TMH qua 1-Doc Signal -> Phát 1 lần duy nhất
+        new_doc = {
+            "r_tmh": {
+                "room": "tmh",
+                "room_name": "PHÒNG NỘI SOI TAI MŨI HỌNG",
+                "stt": "011",
+                "event_id": "tmh_new_1",
+                "ts": now_ts,
+                "date": today_str,
+            }
+        }
+        hub._process_signal_doc(new_doc, is_cold_start=False)
+        hub._process_signal_doc(new_doc, is_cold_start=False)
+        QCoreApplication.processEvents()
+        self.assertEqual(len(received), 1)
+        self.assertEqual((received[0][0], received[0][2]), ("tmh", "011"))
+
+        # 3. UDP đến trước với event_id -> sau đó 1-Doc Firestore về cùng event_id -> Không phát trùng
+        hub.trigger_announcement("4", "PHÒNG SIÊU ÂM 4", "024", cooldown_sec=0.8, event_id="ev_r4_024")
+        hub._process_signal_doc(
+            {
+                "r_4": {
+                    "room": "4",
+                    "room_name": "PHÒNG SIÊU ÂM 4",
+                    "stt": "024",
+                    "event_id": "ev_r4_024",
+                    "ts": now_ts,
+                    "date": today_str,
+                }
+            },
+            is_cold_start=False,
+        )
+        QCoreApplication.processEvents()
+        self.assertEqual(len(received), 2)
+        self.assertEqual((received[1][0], received[1][2]), ("4", "024"))
+
+        # 4. Tín hiệu của chính local_room ("2") trên Firestore -> Bỏ qua
+        hub._process_signal_doc(
+            {
+                "r_2": {
+                    "room": "2",
+                    "room_name": "PHÒNG SIÊU ÂM 2",
+                    "stt": "005",
+                    "event_id": "ev_r2_005",
+                    "ts": now_ts,
+                    "date": today_str,
+                }
+            },
+            is_cold_start=False,
+        )
+        QCoreApplication.processEvents()
+        self.assertEqual(len(received), 2)
+
+    def test_settings_hub_ip_save_and_load(self):
+        sw = SettingsWindow()
+        orig_ip = sw.config.get("speaker_hub_ip", "")
+        orig_mode = sw.config.get("speaker_mode", "")
+        try:
+            sw.config.set("speaker_hub_ip", "")
+            sw.load_config_to_ui()
+            self.assertEqual(sw.hub_ip_input.text().strip(), "172.16.101.52")
+
+            sw.hub_ip_input.setText("192.168.99.20")
+            sw.save()
+            sw2 = SettingsWindow()
+            self.assertEqual(sw2.hub_ip_input.text().strip(), "192.168.99.20")
+            sw2.close()
+        finally:
+            sw.config.set("speaker_hub_ip", orig_ip)
+            if orig_mode:
+                sw.config.set("speaker_mode", orig_mode)
+            sw.close()
 
 
 if __name__ == "__main__":

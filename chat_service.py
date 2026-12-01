@@ -17,12 +17,22 @@ from datetime import datetime
 from PySide6.QtCore import QObject, Signal
 
 from config_manager import get_db_dir
-from firestore_client import firestore_get_parsed, firestore_set, firestore_list, doc_to_dict, doc_id_from_name, _log
-from speaker_hub import ALL_ROOM_IDS, ROOM_DEFINITIONS, get_room_short_name
+from firestore_client import (
+    firestore_get_parsed,
+    firestore_get_status,
+    firestore_set,
+    firestore_list,
+    doc_to_dict,
+    doc_id_from_name,
+    is_quota_exceeded,
+    _log,
+)
+from speaker_hub import ALL_ROOM_IDS, ROOM_DEFINITIONS, get_room_short_name, HOSPITAL_SUBNET_BROADCAST
 
 CHAT_UDP_PORT = 50506
 CHAT_FIRESTORE_PATH = "autoq_queues/room_chat_daily"
 MAX_DAILY_MESSAGES = 80
+ROOM_DOCTORS_REFRESH_INTERVAL = 600.0  # 10 phút/lần để tiết kiệm quota Firestore
 
 DEFAULT_QUICK_TEMPLATES = [
     "🔄 Phòng đang quá tải, nhờ các phòng hỗ trợ chia bớt BN!",
@@ -69,7 +79,7 @@ def broadcast_chat_udp(msg_dict: dict) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         sock.settimeout(0.2)
-        for target_ip in ("255.255.255.255", "127.0.0.1"):
+        for target_ip in ("255.255.255.255", HOSPITAL_SUBNET_BROADCAST, "127.0.0.1"):
             try:
                 sock.sendto(payload, (target_ip, CHAT_UDP_PORT))
             except Exception:
@@ -106,6 +116,8 @@ class ChatService(QObject):
         self._running: bool = False
         self._cold_start_done: bool = False
         self._room_doctors: dict[str, str] = {}
+        self._last_doctors_refresh_ts: float = 0.0
+        self._refreshing_doctors: bool = False
 
         self._udp_thread: threading.Thread | None = None
         self._cloud_thread: threading.Thread | None = None
@@ -127,6 +139,7 @@ class ChatService(QObject):
         self._window_is_open = bool(is_open)
         if self._window_is_open:
             self.mark_all_read()
+            self._maybe_refresh_room_doctors_async(force=False)
 
     def mark_all_read(self) -> None:
         with self._lock:
@@ -359,60 +372,86 @@ class ChatService(QObject):
                 except Exception:
                     pass
 
+    def _maybe_refresh_room_doctors_async(self, force: bool = False) -> None:
+        """Làm mới danh sách Bác sĩ tại từng phòng tối đa 10 phút/lần hoặc khi người dùng mở cửa sổ Chat."""
+        if is_quota_exceeded() or self._refreshing_doctors:
+            return
+        now = time.monotonic()
+        if not force and (now - self._last_doctors_refresh_ts) < ROOM_DOCTORS_REFRESH_INTERVAL:
+            return
+        self._refreshing_doctors = True
+
+        def run():
+            try:
+                today_str = datetime.now().strftime("%Y-%m-%d")
+                self._refresh_room_doctors_from_cloud(today_str)
+                self._last_doctors_refresh_ts = time.monotonic()
+            finally:
+                self._refreshing_doctors = False
+
+        threading.Thread(target=run, daemon=True).start()
+
     def _firestore_poll_loop(self) -> None:
-        poll_tick = 0
+        initial_doctors_loaded = False
         while self._running:
             today_str = datetime.now().strftime("%Y-%m-%d")
             try:
-                doc_data = firestore_get_parsed(CHAT_FIRESTORE_PATH)
-                if doc_data is None and self._running:
-                    # Tự động khởi tạo tài liệu chat ngày hôm nay nếu chưa có
-                    init_doc = {
-                        "date": today_str,
-                        "updated_at": time.time(),
-                        "messages": [],
-                    }
-                    firestore_set(CHAT_FIRESTORE_PATH, init_doc)
-                    doc_data = init_doc
-
-                if isinstance(doc_data, dict):
-                    if doc_data.get("date") != today_str:
-                        # Sang ngày mới -> Xóa lịch sử ngày cũ
-                        with self._lock:
-                            self._seen_msg_ids.clear()
-                            self._messages.clear()
-                            self._unread_count = 0
-                        reset_doc = {
+                if not is_quota_exceeded():
+                    status, doc_data = firestore_get_status(CHAT_FIRESTORE_PATH)
+                    if status == "not_found" and self._running:
+                        # CHỈ khởi tạo tài liệu chat ngày hôm nay nếu thật sự chưa có (404)
+                        init_doc = {
                             "date": today_str,
                             "updated_at": time.time(),
                             "messages": [],
                         }
-                        firestore_set(CHAT_FIRESTORE_PATH, reset_doc)
-                        self._save_local_cache(reset_doc)
-                        self.history_loaded.emit([])
-                    else:
-                        msgs = doc_data.get("messages") or []
-                        self._save_local_cache(doc_data)
-                        is_realtime = self._cold_start_done
-                        added_any = False
-                        for m in msgs:
-                            if self._ingest_message(m, is_realtime_event=is_realtime):
-                                added_any = True
-                        if not self._cold_start_done:
-                            self._cold_start_done = True
-                            self.history_loaded.emit(self.get_visible_messages())
-                        elif added_any:
-                            self.history_loaded.emit(self.get_visible_messages())
+                        firestore_set(CHAT_FIRESTORE_PATH, init_doc)
+                        doc_data = init_doc
 
-                # Mỗi 4 chu kỳ (~10 giây), cập nhật danh sách Bác sĩ đang ngồi ở từng phòng
-                if poll_tick % 4 == 0 and self._running:
-                    self._refresh_room_doctors_from_cloud(today_str)
-                poll_tick += 1
+                    if status in ("ok", "not_found") and isinstance(doc_data, dict):
+                        if doc_data.get("date") != today_str:
+                            # Sang ngày mới -> Xóa lịch sử ngày cũ
+                            with self._lock:
+                                self._seen_msg_ids.clear()
+                                self._messages.clear()
+                                self._unread_count = 0
+                            reset_doc = {
+                                "date": today_str,
+                                "updated_at": time.time(),
+                                "messages": [],
+                            }
+                            firestore_set(CHAT_FIRESTORE_PATH, reset_doc)
+                            self._save_local_cache(reset_doc)
+                            self.history_loaded.emit([])
+                        else:
+                            msgs = doc_data.get("messages") or []
+                            self._save_local_cache(doc_data)
+                            is_realtime = self._cold_start_done
+                            added_any = False
+                            for m in msgs:
+                                if self._ingest_message(m, is_realtime_event=is_realtime):
+                                    added_any = True
+                            if not self._cold_start_done:
+                                self._cold_start_done = True
+                                self.history_loaded.emit(self.get_visible_messages())
+                            elif added_any:
+                                self.history_loaded.emit(self.get_visible_messages())
+
+                    if not initial_doctors_loaded and self._running and not is_quota_exceeded():
+                        initial_doctors_loaded = True
+                        self._refresh_room_doctors_from_cloud(today_str)
+                        self._last_doctors_refresh_ts = time.monotonic()
             except Exception as e:
                 _log(f"[ChatService] Lỗi đồng bộ Firestore: {e}")
 
-            for _ in range(12):
+            # Ngủ linh hoạt để tiết kiệm quota: 20s khi đang mở cửa sổ Chat, 90s khi chạy ngầm.
+            # Thoát sớm nếu người dùng vừa mở cửa sổ Chat trong lúc đang ngủ.
+            was_open = self._window_is_open
+            sleep_steps = 100 if was_open else 450
+            for _ in range(sleep_steps):
                 if not self._running:
+                    break
+                if not was_open and self._window_is_open:
                     break
                 time.sleep(0.2)
 

@@ -21,12 +21,14 @@ from user_guide_dialog import UserGuideDialog
 from speaker_hub import (
     CentralSpeakerHub,
     broadcast_speaker_event,
+    discover_hub_ip_from_cloud,
     get_default_speaker_mode,
     get_room_display_name,
     get_room_short_name,
     SPEAKER_MODE_HUB,
     SPEAKER_MODE_CLIENT,
     SPEAKER_MODE_LOCAL,
+    DEFAULT_SPEAKER_HUB_IP,
 )
 
 # ─── CSS Constants ──────────────────────────────────────────────────────────
@@ -333,10 +335,10 @@ class Dashboard(QWidget):
         self.listener_worker = None
         self.start_realtime_listener()
 
-        # Timer kiểm tra định kỳ 30 giây (Fallback / Heartbeat)
+        # Timer kiểm tra định kỳ 5 phút (Fallback / Heartbeat tiết kiệm quota)
         self.heartbeat_timer = QTimer(self)
         self.heartbeat_timer.timeout.connect(self.poll_queue_once)
-        self.heartbeat_timer.start(30000)
+        self.heartbeat_timer.start(300000)
 
         # Tự động kiểm tra bản cập nhật mới sau khi mở app 4 giây (không chặn UI)
         self._latest_update_meta = None
@@ -349,10 +351,12 @@ class Dashboard(QWidget):
         """Khởi động Firestore Realtime Watcher Listener cho phòng hiện tại."""
         self.stop_realtime_listener()
         room_num = self.config.get("room_number", "1").strip()
+        cached = firestore_queue._load_local_cache(room_num)
+        if cached:
+            self.queue_updated.emit(firestore_queue._ensure_schema(cached, room_num), False)
         self.listener_worker = firestore_queue.FirestoreQueueListenerWorker(room_num, self)
         self.listener_worker.queue_updated.connect(lambda data: self.queue_updated.emit(data, False))
         self.listener_worker.start()
-        self.poll_queue_once()
 
     def stop_realtime_listener(self):
         if hasattr(self, "listener_worker") and self.listener_worker and self.listener_worker.isRunning():
@@ -629,10 +633,11 @@ class Dashboard(QWidget):
             # Đánh dấu vào bộ khử trùng lặp của Hub và xếp hàng đọc loa ngay lập tức
             self.speaker_hub.trigger_announcement(room_num, room_name, stt, cooldown_sec=0.5)
         elif self.speaker_mode == SPEAKER_MODE_CLIENT:
-            # Gửi tín hiệu LAN UDP Broadcast tức thì về Máy Phòng Siêu Âm 2
-            broadcast_speaker_event(room_num, room_name, stt)
+            # Gửi tín hiệu UDP Broadcast + Unicast tới IP Phòng 2 + 1-Doc Firestore Signal
+            hub_ip = self.config.get("speaker_hub_ip", "").strip() or DEFAULT_SPEAKER_HUB_IP
+            broadcast_speaker_event(room_num, room_name, stt, hub_ip=hub_ip)
             self.lbl_hub_banner.setText(
-                f"📡 Đã gửi lệnh gọi Số {stt} ({room_name}) về Trạm Loa Phòng Siêu Âm 2"
+                f"📡 Đã gửi lệnh gọi Số {stt} ({room_name}) về Trạm Loa Phòng Siêu Âm 2 (IP: {hub_ip})"
             )
         else:
             # Chế độ phát loa độc lập tại phòng hiện tại
@@ -774,11 +779,13 @@ class Dashboard(QWidget):
         self.tts.set_volume(self.settings_window.slider_volume.value())
 
         if selected_mode == SPEAKER_MODE_CLIENT:
-            broadcast_speaker_event(room_num, room_name, "024")
+            hub_ip = self.settings_window.hub_ip_input.text().strip() or DEFAULT_SPEAKER_HUB_IP
+            broadcast_speaker_event(room_num, room_name, "024", hub_ip=hub_ip)
             QMessageBox.information(
                 self.settings_window,
                 "Đã gửi tín hiệu thử loa",
-                f"Đã gửi tín hiệu gọi thử 'Số 24 - {room_name}' về Trạm Phát Loa Trung Tâm (Phòng Siêu Âm 2).",
+                f"Đã gửi tín hiệu gọi thử 'Số 24 - {room_name}' về Trạm Phát Loa Trung Tâm (Phòng Siêu Âm 2).\n"
+                f"IP Trạm Loa đích: {hub_ip}",
             )
         else:
             self.tts.announce_patient(stt=24, room_name=room_name, room_number=room_num)
@@ -862,9 +869,13 @@ class Dashboard(QWidget):
             )
         elif self.speaker_mode == SPEAKER_MODE_CLIENT:
             self.speaker_hub.stop_hub()
+            raw_hub_ip = self.config.get("speaker_hub_ip", "").strip()
+            hub_ip = raw_hub_ip or DEFAULT_SPEAKER_HUB_IP
             self.lbl_hub_banner.setText(
-                "📡 CHẾ ĐỘ PHÒNG KHÁM PHỤ: Tự động gửi lệnh phát loa về Máy Phòng Siêu Âm 2"
+                f"📡 CHẾ ĐỘ PHÒNG KHÁM PHỤ: Tự động gửi lệnh phát loa về Máy Phòng Siêu Âm 2 (IP: {hub_ip})"
             )
+            if not raw_hub_ip:
+                threading.Thread(target=discover_hub_ip_from_cloud, daemon=True).start()
             self.lbl_hub_banner.setStyleSheet(
                 "font-size: 12px; font-weight: bold; color: #0369a1; background: #e0f2fe; "
                 "border: 1px solid #7dd3fc; border-radius: 6px; padding: 5px;"

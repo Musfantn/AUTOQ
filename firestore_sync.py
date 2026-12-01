@@ -16,14 +16,18 @@ from firestore_client import (
 
 # ─── Public API ───────────────────────────────────────────────────────────────
 
-def fetch_all_personnel() -> list[dict]:
+def fetch_all_personnel(raise_on_error: bool = False) -> list[dict]:
     """Lấy danh sách BÁC SĨ active từ collection 'personnel'.
     CHỈ trả về nhân sự có role == 'doctor'.
 
     Returns:
         [{"id": str, "name": str, "phone": str, "specialty": str}, ...]
     """
-    docs = firestore_list("personnel")
+    docs = firestore_list(
+        "personnel",
+        bypass_cooldown=raise_on_error,
+        raise_on_error=raise_on_error,
+    )
     if not docs:
         return []
 
@@ -53,7 +57,7 @@ def fetch_all_personnel() -> list[dict]:
     return result
 
 
-def fetch_doctors_and_ktvs() -> dict:
+def fetch_doctors_and_ktvs(raise_on_error: bool = False) -> dict:
     """Lấy đồng thời danh sách Bác sĩ (role=='doctor') và Thư ký/KTV (role in ('secretary','ktv','xray','nurse'))
     đang active từ collection 'personnel' của Firestore trong 1 lần gọi duy nhất.
 
@@ -63,7 +67,11 @@ def fetch_doctors_and_ktvs() -> dict:
             "ktvs":    [{"id": str, "name": str, "phone": str, "role": str}, ...]
         }
     """
-    docs = firestore_list("personnel")
+    docs = firestore_list(
+        "personnel",
+        bypass_cooldown=raise_on_error,
+        raise_on_error=raise_on_error,
+    )
     if not docs:
         return {"doctors": [], "ktvs": []}
 
@@ -114,7 +122,10 @@ _TASKVIEW_ROOM_MAP = {
 }
 
 
-def fetch_today_room_assignments(date_str: str | None = None) -> dict[str, str]:
+def fetch_today_room_assignments(
+    date_str: str | None = None,
+    raise_on_error: bool = False,
+) -> dict[str, str]:
     """Lấy danh sách phân công Bác sĩ theo từng phòng trong ngày hôm nay từ Firestore (TaskView).
     Đọc collection 'assignments' với điều kiện date == today_str và personnelRole == 'doctor'.
 
@@ -122,7 +133,12 @@ def fetch_today_room_assignments(date_str: str | None = None) -> dict[str, str]:
         dict ánh xạ mã phòng AUTOQ ('1'..'5', ...) -> Tên Bác sĩ phụ trách (VD: {'1': 'BS. Nguyễn Văn An'})
     """
     target_date = date_str or datetime.date.today().strftime("%Y-%m-%d")
-    docs = firestore_list("assignments", page_size=300)
+    docs = firestore_list(
+        "assignments",
+        page_size=300,
+        bypass_cooldown=raise_on_error,
+        raise_on_error=raise_on_error,
+    )
     if not docs:
         return {}
 

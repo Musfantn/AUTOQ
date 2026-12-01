@@ -17,6 +17,8 @@ from speaker_hub import (
     ALL_ROOM_IDS,
     get_room_display_name,
     get_default_speaker_mode,
+    get_local_lan_ip,
+    DEFAULT_SPEAKER_HUB_IP,
 )
 
 
@@ -58,9 +60,16 @@ class SettingsPersonnelWorker(QThread):
     def run(self):
         try:
             from firestore_sync import fetch_doctors_and_ktvs
-            data = fetch_doctors_and_ktvs()
+            data = fetch_doctors_and_ktvs(raise_on_error=True)
             doctors = data.get("doctors", [])
             ktvs = data.get("ktvs", [])
+
+            if not doctors and not ktvs:
+                self.error.emit(
+                    "Firestore trả về danh sách nhân sự trống.\n"
+                    "Hệ thống vẫn giữ nguyên danh sách đã lưu trên máy."
+                )
+                return
 
             if doctors:
                 self.oncall_mgr.sync_from_firestore(doctors)
@@ -72,10 +81,7 @@ class SettingsPersonnelWorker(QThread):
             ktv_names = [k["name"].strip() for k in ktvs if k.get("name")]
             self.done.emit(doc_names, ktv_names)
         except Exception as e:
-            local_docs = self.oncall_mgr.get_all()
-            doc_names = [row[1].strip() for row in local_docs if row[1]]
             self.error.emit(str(e))
-            self.done.emit(doc_names, [])
 
 
 class SettingsWindow(QWidget):
@@ -90,7 +96,7 @@ class SettingsWindow(QWidget):
         self._sync_worker = None
 
         self.setWindowTitle("Cấu hình Hệ thống Gọi số & Trạm Loa Trung Tâm - BVĐK Kỳ Anh")
-        self.setMinimumSize(640, 560)
+        self.setMinimumSize(640, 600)
         self.setStyleSheet("""
             QWidget {
                 background-color: #f8fafc;
@@ -234,6 +240,25 @@ class SettingsWindow(QWidget):
         self.cbo_speaker_mode.addItem(
             "🔊 Chỉ phát loa riêng của phòng này (Độc lập)", SPEAKER_MODE_LOCAL
         )
+        self.cbo_speaker_mode.currentIndexChanged.connect(self._update_hub_ip_field_state)
+
+        # 5b. Địa chỉ IP máy Trạm Loa Phòng 2 (UDP Unicast xuyên VLAN - không qua Firestore)
+        hub_ip_row = QHBoxLayout()
+        hub_ip_row.setSpacing(8)
+        self.hub_ip_input = QLineEdit()
+        self.hub_ip_input.setPlaceholderText(f"Mặc định: {DEFAULT_SPEAKER_HUB_IP} (IP tĩnh Phòng 2)")
+        self.hub_ip_input.setToolTip(
+            "Nhập IP tĩnh của máy Trạm Loa (Phòng 2) để truyền tín hiệu trực tiếp xuyên VLAN (< 2ms).\n"
+            "Nếu để trống, hệ thống tự kết hợp LAN Broadcast, Cloud Auto-IP và Firestore Signal."
+        )
+        lan_ip = get_local_lan_ip()
+        self.lbl_local_ip_hint = QLabel(f"IP máy này: {lan_ip}" if lan_ip else "IP máy này: ---")
+        self.lbl_local_ip_hint.setStyleSheet(
+            "font-size: 12px; font-weight: bold; color: #0369a1; background: #e0f2fe; "
+            "border: 1px solid #bae6fd; border-radius: 5px; padding: 4px 8px;"
+        )
+        hub_ip_row.addWidget(self.hub_ip_input, 1)
+        hub_ip_row.addWidget(self.lbl_local_ip_hint)
 
         # 6. Cấu hình Bật/Tắt & Âm lượng loa
         self.chk_tts_enabled = QCheckBox("Cho phép kích hoạt gọi loa khi bấm số / gọi lại")
@@ -289,6 +314,8 @@ class SettingsWindow(QWidget):
         l_foot.setStyleSheet(label_style)
         l_mode = QLabel("Vai trò Loa:")
         l_mode.setStyleSheet(label_style)
+        l_hub_ip = QLabel("IP Trạm Loa (P.2):")
+        l_hub_ip.setStyleSheet(label_style)
         l_tts = QLabel("Trạng thái Loa:")
         l_tts.setStyleSheet(label_style)
         l_vol = QLabel("Âm lượng loa:")
@@ -302,6 +329,7 @@ class SettingsWindow(QWidget):
         form_layout.addRow(l_ktv, ktv_row)
         form_layout.addRow(l_foot, self.footer)
         form_layout.addRow(l_mode, self.cbo_speaker_mode)
+        form_layout.addRow(l_hub_ip, hub_ip_row)
         form_layout.addRow(l_tts, self.chk_tts_enabled)
         form_layout.addRow(l_vol, vol_row)
         form_layout.addRow(l_upd, update_row)
@@ -491,6 +519,10 @@ class SettingsWindow(QWidget):
         """Tải danh sách Bác sĩ và KTV từ Firestore trong background thread."""
         if self._sync_worker is not None and self._sync_worker.isRunning():
             return
+        if silent:
+            from firestore_client import is_quota_exceeded
+            if is_quota_exceeded():
+                return
 
         self._silent_sync = silent
         self.btn_sync_staff.setEnabled(False)
@@ -538,6 +570,11 @@ class SettingsWindow(QWidget):
             return str(data).strip().lower()
         return "1"
 
+    def _update_hub_ip_field_state(self):
+        """Chỉ cho phép nhập IP máy Trạm Loa khi máy hiện tại ở vai trò Máy Phòng Khám Phụ."""
+        is_client = (self.cbo_speaker_mode.currentData() == SPEAKER_MODE_CLIENT)
+        self.hub_ip_input.setEnabled(is_client)
+
     def _on_room_index_changed(self, _index: int):
         """Tự động cập nhật tên hiển thị phòng và gợi ý vai trò Loa mặc định (Phòng 2 = Trạm Loa Trung Tâm)."""
         room_id = self.get_selected_room_id()
@@ -584,6 +621,9 @@ class SettingsWindow(QWidget):
         if m_idx >= 0:
             self.cbo_speaker_mode.setCurrentIndex(m_idx)
 
+        self.hub_ip_input.setText(self.config.get("speaker_hub_ip", "").strip() or DEFAULT_SPEAKER_HUB_IP)
+        self._update_hub_ip_field_state()
+
         tts_enabled = str(self.config.get("tts_enabled", "1")) != "0"
         self.chk_tts_enabled.setChecked(tts_enabled)
 
@@ -603,6 +643,7 @@ class SettingsWindow(QWidget):
         self.config.set("ktv", self.ktv.text())
         self.config.set("footer", self.footer.text().strip())
         self.config.set("speaker_mode", self.cbo_speaker_mode.currentData())
+        self.config.set("speaker_hub_ip", self.hub_ip_input.text().strip() or DEFAULT_SPEAKER_HUB_IP)
         self.config.set("tts_enabled", "1" if self.chk_tts_enabled.isChecked() else "0")
         self.config.set("tts_volume", str(self.slider_volume.value()))
 

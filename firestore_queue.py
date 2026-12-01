@@ -9,7 +9,7 @@ import json
 import time
 import threading
 from datetime import datetime
-from firestore_client import firestore_get_parsed, firestore_set, _log
+from firestore_client import firestore_get_parsed, firestore_get_status, firestore_set, is_quota_exceeded, _log
 from config_manager import get_db_dir
 
 _cache_lock = threading.Lock()
@@ -73,32 +73,36 @@ def _ensure_schema(data: dict, room_num) -> dict:
 
 def get_room_queue(room_num) -> dict:
     """Lấy thông tin hàng đợi của phòng khám chỉ định.
-    Tự động kiểm tra và reset khi qua ngày mới. Có fallback cache cục bộ khi mất mạng.
+    Tự động kiểm tra và reset khi qua ngày mới. Có fallback cache cục bộ khi mất mạng hoặc vượt hạn mức.
     """
     room_str = str(room_num).strip().lower()
     path = f"autoq_queues/room_{room_str}"
     today_str = datetime.now().strftime("%Y-%m-%d")
 
-    data = firestore_get_parsed(path)
-    if data is None:
-        # Fallback sang cache cục bộ nếu có, hoặc tạo mới và khởi tạo luôn tài liệu phòng lên Firestore
-        cached = _load_local_cache(room_str)
-        if cached and cached.get("date") == today_str:
-            data = _ensure_schema(cached, room_str)
+    status, data = firestore_get_status(path)
+    if status == "ok" and data is not None:
+        # Nếu tài liệu thuộc về ngày cũ → reset số thứ tự cho ngày mới
+        if data.get("date") != today_str:
+            data = _new_queue(room_str, today_str)
             firestore_set(path, data)
-            return data
-        data = _new_queue(room_str, today_str)
+
+        data = _ensure_schema(data, room_str)
         _save_local_cache(room_str, data)
-        firestore_set(path, data)
         return data
 
-    # Nếu tài liệu thuộc về ngày cũ → reset số thứ tự cho ngày mới
-    if data.get("date") != today_str:
-        data = _new_queue(room_str, today_str)
-        firestore_set(path, data)
+    # Fallback sang cache cục bộ nếu có
+    cached = _load_local_cache(room_str)
+    if cached and cached.get("date") == today_str:
+        data = _ensure_schema(cached, room_str)
+        # CHỈ ghi lên Firestore khi tài liệu thật sự chưa tồn tại (404), KHÔNG ghi đè khi lỗi mạng/429
+        if status == "not_found":
+            firestore_set(path, data)
+        return data
 
-    data = _ensure_schema(data, room_str)
+    data = _new_queue(room_str, today_str)
     _save_local_cache(room_str, data)
+    if status == "not_found":
+        firestore_set(path, data)
     return data
 
 
@@ -412,23 +416,24 @@ class FirestoreQueueListenerWorker(QThread):
             except Exception as e:
                 _log(f"[RealtimeWatcher] Chuyển sang chế độ REST Watcher cho Phòng {self.room_num} ({e})")
 
-        # Chế độ chuẩn: Đồng bộ qua Firestore REST API (nhẹ, không cần thư viện google-cloud)
+        # Chế độ chuẩn: Đồng bộ qua Firestore REST API (tiết kiệm quota: 60s/lần)
         _log(f"[RealtimeWatcher] Đã kích hoạt Firestore REST Watcher cho Phòng {self.room_num}")
         while self._is_running:
             try:
-                path = f"autoq_queues/room_{self.room_num}"
-                data = firestore_get_parsed(path)
-                if data is None and self._is_running:
-                    # Nếu phòng mới chưa có tài liệu trên Firestore -> Tự động khởi tạo ngay
-                    today_str = datetime.now().strftime("%Y-%m-%d")
-                    data = _new_queue(self.room_num, today_str)
-                    firestore_set(path, data)
-                if data is not None and self._is_running:
-                    self._emit_if_changed(data)
+                if not is_quota_exceeded():
+                    path = f"autoq_queues/room_{self.room_num}"
+                    status, data = firestore_get_status(path)
+                    if status == "not_found" and self._is_running:
+                        # CHỈ khởi tạo nếu phòng mới chưa có tài liệu trên Firestore (404)
+                        today_str = datetime.now().strftime("%Y-%m-%d")
+                        data = _new_queue(self.room_num, today_str)
+                        firestore_set(path, data)
+                    if status in ("ok", "not_found") and data is not None and self._is_running:
+                        self._emit_if_changed(data)
             except Exception as e:
                 _log(f"[RealtimeWatcher] Lỗi REST Watcher phòng {self.room_num}: {e}")
-            # Ngủ chia nhỏ để dừng thread tức thì khi đóng ứng dụng
-            for _ in range(10):
+            # Ngủ chia nhỏ 60 giây để dừng thread tức thì khi đóng ứng dụng
+            for _ in range(300):
                 if not self._is_running:
                     break
                 self.msleep(200)
@@ -481,10 +486,10 @@ def _get_admin_cache_path() -> str:
 
 def get_admin_password() -> str:
     """Lấy mật khẩu Admin từ Cloud Firestore (mặc định: '123').
-    Tự động khởi tạo lên Firestore nếu chưa có và lưu cache cục bộ để dự phòng khi mất mạng.
+    Tự động khởi tạo lên Firestore nếu chưa có (404) và lưu cache cục bộ để dự phòng khi mất mạng.
     """
-    data = firestore_get_parsed(ADMIN_AUTH_PATH)
-    if data and isinstance(data, dict) and data.get("password"):
+    status, data = firestore_get_status(ADMIN_AUTH_PATH)
+    if status == "ok" and data and isinstance(data, dict) and data.get("password"):
         pwd = str(data.get("password")).strip()
         try:
             with open(_get_admin_cache_path(), "w", encoding="utf-8") as f:
@@ -493,18 +498,19 @@ def get_admin_password() -> str:
             pass
         return pwd
 
-    # Nếu trên Firestore chưa tồn tại tài liệu admin_auth → Khởi tạo mật khẩu mặc định "123"
-    if data is None:
-        cache_file = _get_admin_cache_path()
-        if os.path.exists(cache_file):
-            try:
-                with open(cache_file, "r", encoding="utf-8") as f:
-                    cached = json.load(f)
-                    if cached.get("password"):
-                        return str(cached["password"]).strip()
-            except Exception:
-                pass
-        # Khởi tạo mặc định lên Firestore ở luồng phụ
+    # Fallback sang cache cục bộ khi mất mạng / vượt quota / chưa tìm thấy
+    cache_file = _get_admin_cache_path()
+    if os.path.exists(cache_file):
+        try:
+            with open(cache_file, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+                if cached.get("password"):
+                    return str(cached["password"]).strip()
+        except Exception:
+            pass
+
+    # Chỉ khởi tạo mặc định lên Firestore nếu tài liệu thật sự chưa tồn tại (404)
+    if status == "not_found":
         firestore_set(ADMIN_AUTH_PATH, {
             "password": DEFAULT_ADMIN_PASSWORD,
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),

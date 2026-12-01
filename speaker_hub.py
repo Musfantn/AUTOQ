@@ -9,18 +9,35 @@
 
 import json
 import time
+import uuid
 import socket
 import threading
 from datetime import datetime
 from PySide6.QtCore import QObject, Signal
 
 import firestore_queue
-from firestore_client import _log, firestore_list, doc_to_dict, doc_id_from_name
+from firestore_client import (
+    _log,
+    firestore_list,
+    firestore_get_status,
+    firestore_patch_fields,
+    doc_to_dict,
+    doc_id_from_name,
+    is_quota_exceeded,
+)
 
 UDP_PORT = 50505
+DEFAULT_SPEAKER_HUB_IP = "172.16.101.52"
+HOSPITAL_SUBNET_BROADCAST = "172.16.255.255"
+HOSPITAL_GATEWAY_IP = "172.16.100.1"
+SPEAKER_SIGNAL_PATH = "autoq_queues/speaker_signal"
+SPEAKER_SIGNAL_POLL_SEC = 2.5
 SPEAKER_MODE_HUB = "hub"        # Máy Trạm Phát Loa Trung Tâm (Mặc định cho Phòng Siêu Âm 2)
 SPEAKER_MODE_CLIENT = "client"  # Máy Trạm Phòng Khám Phụ (Gửi tín hiệu về Phòng Siêu Âm 2, tắt loa tại chỗ)
 SPEAKER_MODE_LOCAL = "local"    # Chỉ phát loa riêng của phòng hiện tại
+
+_cached_cloud_hub_ip: str = ""
+_cloud_hub_ip_lock = threading.Lock()
 
 # Danh mục toàn bộ 10 phòng khám / phòng chức năng trong hệ thống AUTOQ
 ROOM_DEFINITIONS: dict[str, dict[str, str]] = {
@@ -154,39 +171,142 @@ def get_default_speaker_mode(room_number: str) -> str:
     return SPEAKER_MODE_HUB if str(room_number).strip().lower() == "2" else SPEAKER_MODE_CLIENT
 
 
-def broadcast_speaker_event(room_number: str, room_name: str, stt: str):
-    """Phát gói tin UDP Broadcast trong mạng LAN (và localhost) để báo cho
-    Máy Trạm Phát Loa Trung Tâm (Phòng Siêu Âm 2) đọc loa tức thì (< 2ms).
+def get_local_lan_ip() -> str:
+    """Lấy địa chỉ IP LAN hiện tại của máy tính này để hiển thị cấu hình / tự đăng ký Trạm Loa Hub."""
+    ip = ""
+    for probe_ip in ("8.8.8.8", HOSPITAL_GATEWAY_IP):
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(0.3)
+            sock.connect((probe_ip, 80))
+            ip = sock.getsockname()[0]
+            sock.close()
+            if ip and not ip.startswith("127."):
+                return ip
+        except Exception:
+            ip = ""
+    if not ip or ip.startswith("127."):
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+        except Exception:
+            ip = ""
+    if not ip or ip.startswith("127."):
+        return ""
+    return ip
+
+
+def discover_hub_ip_from_cloud() -> str:
+    """Đọc IP của Máy Trạm Loa Trung Tâm (Phòng 2) đã tự đăng ký trên Firestore speaker_signal."""
+    global _cached_cloud_hub_ip
+    status, data = firestore_get_status(SPEAKER_SIGNAL_PATH)
+    if status == "ok" and isinstance(data, dict):
+        ip = str(data.get("hub_ip", "")).strip()
+        if ip and not ip.startswith("127."):
+            with _cloud_hub_ip_lock:
+                _cached_cloud_hub_ip = ip
+            return ip
+    with _cloud_hub_ip_lock:
+        return _cached_cloud_hub_ip
+
+
+def publish_speaker_signal(
+    room_number: str,
+    room_name: str,
+    stt: str,
+    event_id: str = "",
+) -> bool:
+    """Ghi tín hiệu gọi loa vào duy nhất 1 document Firestore (`autoq_queues/speaker_signal`)
+    bằng updateMask.fieldPaths (mỗi phòng giữ field `r_<room_id>` riêng để không giẫm chân nhau).
     """
     stt_str = str(stt).strip()
     if not stt_str or stt_str == "000" or stt_str == "CC":
-        return
+        return False
 
     r_id = str(room_number).strip().lower()
+    ev_id = str(event_id or "").strip() or f"{r_id}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}"
+    now_ts = time.time()
+    today_str = datetime.now().strftime("%Y-%m-%d")
+
+    field_payload = {
+        f"r_{r_id}": {
+            "room": r_id,
+            "room_name": str(room_name).strip() or get_room_display_name(r_id),
+            "stt": stt_str,
+            "event_id": ev_id,
+            "ts": now_ts,
+            "date": today_str,
+        }
+    }
+    return firestore_patch_fields(SPEAKER_SIGNAL_PATH, field_payload)
+
+
+def broadcast_speaker_event(
+    room_number: str,
+    room_name: str,
+    stt: str,
+    hub_ip: str = "",
+    publish_cloud: bool = True,
+) -> str:
+    """Phát gói tin UDP Broadcast/Unicast xuyên VLAN (và localhost) kèm ghi nhận 1-Doc Signal
+    trên Cloud Firestore để báo cho Máy Trạm Phát Loa Trung Tâm (Phòng Siêu Âm 2) đọc loa tức thì.
+    """
+    stt_str = str(stt).strip()
+    if not stt_str or stt_str == "000" or stt_str == "CC":
+        return ""
+
+    r_id = str(room_number).strip().lower()
+    r_name = str(room_name).strip() or get_room_display_name(r_id)
+    event_id = f"{r_id}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}"
+
     payload = json.dumps({
         "type": "AUTOQ_CALL",
         "room": r_id,
-        "room_name": str(room_name).strip() or get_room_display_name(r_id),
+        "room_name": r_name,
         "stt": stt_str,
+        "event_id": event_id,
         "ts": time.time(),
     }, ensure_ascii=False).encode("utf-8")
+
+    targets: list[str] = ["255.255.255.255", HOSPITAL_SUBNET_BROADCAST, "127.0.0.1"]
+    explicit_ips = [
+        raw_ip.strip()
+        for raw_ip in str(hub_ip or "").replace(";", ",").split(",")
+        if raw_ip.strip()
+    ]
+    if explicit_ips:
+        for candidate in explicit_ips:
+            if candidate not in targets:
+                targets.append(candidate)
+    elif DEFAULT_SPEAKER_HUB_IP not in targets:
+        targets.append(DEFAULT_SPEAKER_HUB_IP)
+
+    with _cloud_hub_ip_lock:
+        cloud_ip = _cached_cloud_hub_ip
+    if cloud_ip and cloud_ip not in targets:
+        targets.append(cloud_ip)
 
     def _send():
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             sock.settimeout(0.2)
-            # Gửi tới cả LAN broadcast và localhost (hỗ trợ cả khi test trên cùng 1 máy)
-            for target_ip in ("255.255.255.255", "127.0.0.1"):
+            for target_ip in targets:
                 try:
                     sock.sendto(payload, (target_ip, UDP_PORT))
                 except Exception:
                     pass
             sock.close()
         except Exception as e:
-            _log(f"[SpeakerHub] Lỗi gửi UDP Broadcast: {e}")
+            _log(f"[SpeakerHub] Lỗi gửi UDP Broadcast/Unicast: {e}")
+
+        if publish_cloud:
+            try:
+                publish_speaker_signal(r_id, r_name, stt_str, event_id=event_id)
+            except Exception as e:
+                _log(f"[SpeakerHub] Lỗi gửi 1-Doc Signal lên Firestore: {e}")
 
     threading.Thread(target=_send, daemon=True).start()
+    return event_id
 
 
 class CentralSpeakerHub(QObject):
@@ -209,10 +329,14 @@ class CentralSpeakerHub(QObject):
         # Lưu vết chữ ký trạng thái của từng phòng trên Firestore để tránh đọc số cũ lúc mới mở app
         self._room_signatures: dict[str, str] = {}
         self._initial_sync_done: set[str] = set()
+        self._room_signal_ids: dict[str, str] = {}
+        self._signal_cold_start_done: bool = False
 
-        # Bộ lọc chống đọc trùng giữa UDP (<2ms), Local Click (0ms) và Firestore (~1-3s)
+        # Bộ lọc chống đọc trùng giữa UDP (<2ms), Local Click (0ms) và Firestore 1-Doc Signal (~2.5s)
         # Key: (room_str, stt_int) -> timestamp phát gần nhất
         self._recent_calls: dict[tuple[str, int], float] = {}
+        self._seen_event_ids: set[str] = set()
+        self._seen_event_order: list[str] = []
         self._dedup_lock = threading.Lock()
 
         self.remote_call_received.connect(self._on_remote_call_ui)
@@ -224,17 +348,36 @@ class CentralSpeakerHub(QObject):
     # ─── QUẢN LÝ VÒNG ĐỜI HUB ────────────────────────────────────────────────
 
     def start_hub(self):
-        """Khởi động Trạm Phát Loa Trung Tâm (lắng nghe toàn bộ 10 phòng khám/thăm dò chức năng)."""
+        """Khởi động Trạm Phát Loa Trung Tâm (lắng nghe toàn bộ 11 phòng khám/thăm dò chức năng)."""
         if self._running:
             return
         self._running = True
         self._room_signatures.clear()
         self._initial_sync_done.clear()
+        self._room_signal_ids.clear()
+        self._signal_cold_start_done = False
+        with self._dedup_lock:
+            self._seen_event_ids.clear()
+            self._seen_event_order.clear()
+
+        # 0. Tự động đăng ký IP LAN của máy Hub lên Firestore để các máy phòng khác có thể gửi Unicast xuyên VLAN
+        def _register_hub_ip():
+            try:
+                lan_ip = get_local_lan_ip()
+                if lan_ip:
+                    firestore_patch_fields(
+                        SPEAKER_SIGNAL_PATH,
+                        {"hub_ip": lan_ip, "hub_updated_at": time.time()},
+                    )
+            except Exception:
+                pass
+
+        threading.Thread(target=_register_hub_ip, daemon=True).start()
 
         # 1. Khởi động UDP Listener Thread (nhận tín hiệu LAN < 2ms)
         threading.Thread(target=self._udp_listener_loop, daemon=True).start()
 
-        # 2. Khởi động Firestore Collection Watcher cho cả 11 phòng
+        # 2. Khởi động Firestore 1-Doc Signal Watcher (2.5s/lần) & gRPC Stream nếu có
         threading.Thread(target=self._firestore_multi_room_loop, daemon=True).start()
 
         _log(f"[SpeakerHub] Đã kích hoạt Trạm Phát Loa Trung Tâm (Lắng nghe {len(ALL_ROOM_IDS)} phòng khám & chức năng)")
@@ -258,6 +401,21 @@ class CentralSpeakerHub(QObject):
 
     # ─── KHỬ TRÙNG LẶP & KÍCH HOẠT ĐỌC LOA ───────────────────────────────────
 
+    def _record_event_id_if_new(self, event_id: str) -> bool:
+        """Ghi nhận `event_id` mới dưới lock chống đọc lặp. Trả về False nếu đã xử lý trước đó."""
+        ev = str(event_id or "").strip()
+        if not ev:
+            return True
+        with self._dedup_lock:
+            if ev in self._seen_event_ids:
+                return False
+            self._seen_event_ids.add(ev)
+            self._seen_event_order.append(ev)
+            if len(self._seen_event_order) > 500:
+                oldest = self._seen_event_order.pop(0)
+                self._seen_event_ids.discard(oldest)
+            return True
+
     def mark_and_should_announce(self, room_number: str, stt: str, cooldown_sec: float = 1.8) -> bool:
         """Kiểm tra xem lượt gọi (room_number, stt) đã vừa được kích hoạt trong khoảng
         `cooldown_sec` gần đây chưa (tránh việc UDP và Firestore kích hoạt trùng nhau).
@@ -277,8 +435,17 @@ class CentralSpeakerHub(QObject):
             self._recent_calls[key] = now
             return True
 
-    def trigger_announcement(self, room_number: str, room_name: str, stt: str, cooldown_sec: float = 1.8):
+    def trigger_announcement(
+        self,
+        room_number: str,
+        room_name: str,
+        stt: str,
+        cooldown_sec: float = 1.8,
+        event_id: str = "",
+    ):
         """Gọi trực tiếp từ UI hoặc từ sự kiện nhận được để phát loa (có khử trùng lặp)."""
+        if event_id and not self._record_event_id_if_new(event_id):
+            return
         r_str = str(room_number).strip().lower()
         r_name = str(room_name).strip() or get_room_display_name(r_str)
         if self.mark_and_should_announce(r_str, stt, cooldown_sec=cooldown_sec):
@@ -309,9 +476,12 @@ class CentralSpeakerHub(QObject):
                     r_num = str(msg.get("room", "1")).strip().lower()
                     r_name = str(msg.get("room_name", "")).strip() or get_room_display_name(r_num)
                     stt = str(msg.get("stt", "")).strip()
+                    event_id = str(msg.get("event_id", "")).strip()
                     if stt and stt != "000" and stt != "CC":
                         # Cho phép gọi lại liên tiếp cách nhau >= 0.8s qua UDP
-                        self.trigger_announcement(r_num, r_name, stt, cooldown_sec=0.8)
+                        self.trigger_announcement(
+                            r_num, r_name, stt, cooldown_sec=0.8, event_id=event_id
+                        )
             except socket.timeout:
                 continue
             except Exception:
@@ -332,36 +502,65 @@ class CentralSpeakerHub(QObject):
                     result[r_str] = doc_to_dict(raw_doc)
         return result
 
+    def _process_signal_doc(self, sig_data: dict, is_cold_start: bool = False):
+        """Xử lý document `autoq_queues/speaker_signal` chứa tín hiệu gọi loa mới nhất của từng phòng."""
+        if not isinstance(sig_data, dict):
+            return
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        now_ts = time.time()
+
+        for key, entry in sig_data.items():
+            if not str(key).startswith("r_") or not isinstance(entry, dict):
+                continue
+            r_id = str(entry.get("room") or str(key)[2:]).strip().lower()
+            if not r_id:
+                continue
+
+            event_id = str(entry.get("event_id", "")).strip()
+            if not event_id:
+                continue
+
+            if is_cold_start:
+                self._room_signal_ids[r_id] = event_id
+                with self._dedup_lock:
+                    self._seen_event_ids.add(event_id)
+                continue
+
+            if self._room_signal_ids.get(r_id) == event_id:
+                continue
+            self._room_signal_ids[r_id] = event_id
+
+            if r_id == self.local_room:
+                continue
+            if str(entry.get("date", "")).strip() != today_str:
+                continue
+
+            stt = str(entry.get("stt", "")).strip()
+            if not stt or stt == "000" or stt == "CC":
+                continue
+
+            ev_ts = float(entry.get("ts") or 0.0)
+            if ev_ts > 0 and abs(now_ts - ev_ts) > 30.0:
+                continue
+
+            room_name = str(entry.get("room_name", "")).strip() or get_room_display_name(r_id)
+            self.trigger_announcement(r_id, room_name, stt, cooldown_sec=1.5, event_id=event_id)
+
     def _firestore_multi_room_loop(self):
-        """Lắng nghe thay đổi của toàn bộ 10 phòng trên Cloud Firestore (1-Request Batch REST + gRPC nếu có)."""
-        # Bước 1: Đọc trạng thái ban đầu của các phòng chỉ bằng 1 request để ghi nhận chữ ký gốc
-        # (Cold-Start Suppression) và tải trước (prefetch) 3 số tiếp theo cho các phòng đang hoạt động!
+        """Lắng nghe thay đổi từ Firestore 1-Doc Signal (`speaker_signal`) mỗi 2.5s + gRPC Stream nếu có."""
+        # Bước 1: Cold-start 1-Doc Signal (chỉ đọc 1 document duy nhất, không phát lại số cũ lúc mở app)
         try:
-            initial_rooms = self._fetch_all_rooms_rest()
+            if not is_quota_exceeded():
+                status, init_sig = firestore_get_status(SPEAKER_SIGNAL_PATH)
+                if status in ("ok", "not_found"):
+                    if isinstance(init_sig, dict):
+                        self._process_signal_doc(init_sig, is_cold_start=True)
+                    self._signal_cold_start_done = True
         except Exception:
-            initial_rooms = {}
-
-        for r_str in ALL_ROOM_IDS:
-            if not self._running:
-                return
-            try:
-                q_data = initial_rooms.get(r_str)
-                if q_data is None:
-                    self._room_signatures[r_str] = "EMPTY"
-                    self._initial_sync_done.add(r_str)
-                    continue
-                sig = self._compute_signature(q_data)
-                self._room_signatures[r_str] = sig
-                self._initial_sync_done.add(r_str)
-
-                last_num = int(q_data.get("last_number", 0))
-                if last_num > 0 or r_str in ("1", "2", "3", "4", "5"):
-                    self.tts.prefetch_upcoming(last_num, get_room_display_name(r_str), r_str)
-            except Exception:
-                self._initial_sync_done.add(r_str)
+            pass
 
         # Bước 2: Thử dùng gRPC Stream nếu có cài đặt `google-cloud-firestore`,
-        # nếu không có thì chạy chế độ Batch REST Watcher (1 HTTP GET / 1.5s cho cả 10 phòng)
+        # nếu không có thì chạy chế độ 1-Doc Signal REST Watcher (1 read / 2.5s)
         has_grpc = False
         try:
             from google.cloud import firestore  # type: ignore
@@ -384,6 +583,9 @@ class CentralSpeakerHub(QObject):
                         if not doc.exists:
                             continue
                         doc_id = doc.id
+                        if doc_id == "speaker_signal":
+                            self._process_signal_doc(doc.to_dict() or {}, is_cold_start=False)
+                            continue
                         if not doc_id.startswith("room_"):
                             continue
                         r_str = doc_id.replace("room_", "").strip().lower()
@@ -397,19 +599,28 @@ class CentralSpeakerHub(QObject):
                     time.sleep(0.3)
                 return
             except Exception as e:
-                _log(f"[SpeakerHub] Chuyển sang Batch REST Watcher ({e})")
+                _log(f"[SpeakerHub] Chuyển sang 1-Doc Signal REST Watcher ({e})")
 
-        _log(f"[SpeakerHub] Đã kích hoạt Firestore Batch REST Watcher cho {len(ALL_ROOM_IDS)} phòng (kết hợp LAN UDP < 2ms)")
+        _log(
+            f"[SpeakerHub] Đã kích hoạt Firestore 1-Doc Signal Watcher ({SPEAKER_SIGNAL_POLL_SEC}s/lần, "
+            "1 read/lần) + LAN UDP Broadcast/Unicast (< 2ms)"
+        )
+        sleep_steps = max(1, int(SPEAKER_SIGNAL_POLL_SEC / 0.1))
         while self._running:
             try:
-                rooms_map = self._fetch_all_rooms_rest()
-                for r_str, q_data in rooms_map.items():
-                    if not self._running:
-                        break
-                    self._process_room_snapshot(r_str, q_data)
+                if not is_quota_exceeded():
+                    status, sig_data = firestore_get_status(SPEAKER_SIGNAL_PATH)
+                    if status == "not_found":
+                        self._signal_cold_start_done = True
+                    elif status == "ok" and isinstance(sig_data, dict):
+                        if not self._signal_cold_start_done:
+                            self._process_signal_doc(sig_data, is_cold_start=True)
+                            self._signal_cold_start_done = True
+                        else:
+                            self._process_signal_doc(sig_data, is_cold_start=False)
             except Exception:
                 pass
-            for _ in range(15):
+            for _ in range(sleep_steps):
                 if not self._running:
                     break
                 time.sleep(0.1)

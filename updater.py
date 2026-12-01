@@ -267,10 +267,29 @@ class UpdateDownloadWorker(QThread):
 
 # ─── KÍCH HOẠT CÀI ĐẶT NGẦM INNO SETUP (/VERYSILENT) & TỰ KHỞI ĐỘNG LẠI ────
 
+def _build_upgrade_batch_script(installer_path: str, current_exe: str, log_path: str) -> str:
+    """Tạo nội dung script nâng cấp: đóng triệt để tiến trình đang chạy, nâng quyền UAC (-Verb RunAs -Wait) và khởi động lại app."""
+    ps_installer = str(installer_path).replace("'", "''")
+    ps_log = str(log_path).replace("'", "''")
+    return f"""@echo off
+chcp 65001 >nul
+timeout /t 1 /nobreak >nul
+taskkill /F /IM RadiologyQueue.exe /T >nul 2>&1
+taskkill /F /IM AdminQueue.exe /T >nul 2>&1
+timeout /t 2 /nobreak >nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '{ps_installer}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/SP-','/LOG=\"{ps_log}\"' -Verb RunAs -Wait"
+timeout /t 2 /nobreak >nul
+if exist "{current_exe}" (
+    start "" "{current_exe}"
+)
+del "%~f0"
+"""
+
+
 def launch_silent_installer_and_restart(installer_path: str) -> bool:
     """Tạo script chạy độc lập để:
-    1. Đợi ứng dụng hiện tại đóng hoàn toàn (2 giây)
-    2. Chạy bộ cài Inno Setup 7 ở chế độ /VERYSILENT (bảo toàn 100% cấu hình phòng trong %PROGRAMDATA%)
+    1. Đợi ứng dụng hiện tại đóng hoàn toàn và buộc đóng mọi tiến trình con còn giữ khóa file
+    2. Chạy bộ cài Inno Setup 7 với quyền Admin (-Verb RunAs -Wait) ở chế độ /VERYSILENT (bảo toàn %PROGRAMDATA%)
     3. Tự động mở lại ứng dụng sau khi nâng cấp xong.
     """
     if not os.path.exists(installer_path):
@@ -285,17 +304,9 @@ def launch_silent_installer_and_restart(installer_path: str) -> bool:
     update_dir = os.path.join(tempfile.gettempdir(), "AUTOQ_Update")
     os.makedirs(update_dir, exist_ok=True)
     bat_path = os.path.join(update_dir, "run_autoq_upgrade.bat")
+    log_path = os.path.join(update_dir, "install.log")
 
-    bat_content = f"""@echo off
-chcp 65001 >nul
-timeout /t 2 /nobreak >nul
-"{installer_path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP-
-timeout /t 2 /nobreak >nul
-if exist "{current_exe}" (
-    start "" "{current_exe}"
-)
-del "%~f0"
-"""
+    bat_content = _build_upgrade_batch_script(installer_path, current_exe, log_path)
     try:
         with open(bat_path, "w", encoding="utf-8") as f:
             f.write(bat_content)

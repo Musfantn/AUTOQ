@@ -18,8 +18,14 @@ class SyncWorker(QThread):
     def run(self):
         try:
             from firestore_sync import fetch_all_personnel
-            personnel = fetch_all_personnel()
-            result    = self.manager.sync_from_firestore(personnel)
+            personnel = fetch_all_personnel(raise_on_error=True)
+            if not personnel:
+                self.error.emit(
+                    "Firestore trả về 0 bác sĩ đang hoạt động.\n"
+                    "Hệ thống đã giữ nguyên danh sách bác sĩ đã lưu trên máy."
+                )
+                return
+            result = self.manager.sync_from_firestore(personnel)
             self.done.emit(result)
         except Exception as e:
             self.error.emit(str(e))
@@ -276,6 +282,6 @@ class OnCallSetupWindow(QWidget):
         )
         QMessageBox.warning(
             self, "Lỗi đồng bộ",
-            f"Không thể kết nối đến Firestore:\n{msg}\n\n"
-            "Vui lòng kiểm tra kết nối mạng và thử lại."
+            f"Không thể đồng bộ từ Firestore:\n{msg}\n\n"
+            "Đã giữ nguyên danh sách bác sĩ đã lưu trên máy."
         )

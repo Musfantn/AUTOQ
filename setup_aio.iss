@@ -7,7 +7,7 @@
 ; ============================================================
 
 #define MyAppName      "AUTOQ - Hệ Thống Gọi Số Khoa CĐHA & TDCN"
-#define MyAppVersion   "7.2.0"
+#define MyAppVersion   "7.2.1"
 #define MyAppPublisher "Khoa Chẩn Đoán Hình Ảnh - BVĐK Thị Xã Kỳ Anh"
 #define MySourceDir    "dist"
 
@@ -15,10 +15,11 @@
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-AppId={{B8F7D6E5-4C3B-2A10-9876-FEDCBA987654}
+AppId={{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}
 
 DefaultDirName={autopf}\AUTOQ
 DefaultGroupName={#MyAppName}
+UsePreviousAppDir=yes
 
 OutputDir=installer
 OutputBaseFilename=AUTOQ_AllInOne_Setup_v{#MyAppVersion}
@@ -55,6 +56,7 @@ Name: "desktopicon";   Description: "Tạo shortcut trên Desktop";    GroupDesc
 Name: "startmenuicon"; Description: "Tạo shortcut trong Start Menu"; GroupDescription: "Tùy chọn Shortcut:"
 
 [Dirs]
+Name: "{app}"; Permissions: users-full
 Name: "{app}\assets"; Permissions: users-modify
 Name: "{app}\assets\tts_offline"; Permissions: users-modify
 Name: "{commonappdata}\AUTOQ"; Permissions: users-full
@@ -63,8 +65,8 @@ Name: "{commonappdata}\AUTOQ\database\tts_cache"; Permissions: users-full
 Name: "{commonappdata}\AUTOQ\logs"; Permissions: users-full
 
 [Files]
-Source: "{#MySourceDir}\RadiologyQueue.exe"; DestDir: "{app}"; Components: clinic; Flags: ignoreversion
-Source: "{#MySourceDir}\AdminQueue.exe"; DestDir: "{app}"; Components: admin; Flags: ignoreversion
+Source: "{#MySourceDir}\RadiologyQueue.exe"; DestDir: "{app}"; Components: clinic; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#MySourceDir}\AdminQueue.exe"; DestDir: "{app}"; Components: admin; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "hospital.ico"; DestDir: "{app}"; Components: common; Flags: ignoreversion
 Source: "assets\*"; DestDir: "{app}\assets"; Components: common; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -80,3 +82,27 @@ Name: "{group}\Gỡ cài đặt AUTOQ"; Filename: "{uninstallexe}"
 [Run]
 Filename: "{app}\RadiologyQueue.exe"; Description: "Chạy Ứng dụng Gọi Số & TV Display"; WorkingDir: "{app}"; Components: clinic; Flags: nowait postinstall skipifsilent
 Filename: "{app}\AdminQueue.exe"; Description: "Chạy Ứng dụng Quản Trị & Báo Cáo"; WorkingDir: "{app}"; Components: admin; Flags: nowait postinstall skipifsilent unchecked
+
+[Code]
+procedure KillRunningAutoQ();
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM RadiologyQueue.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AdminQueue.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(1200);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  KillRunningAutoQ();
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    KillRunningAutoQ();
+  end;
+end;

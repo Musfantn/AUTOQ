@@ -17,7 +17,7 @@ from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QFont
 
 import firestore_queue
-from firestore_client import firestore_list, doc_to_dict, doc_id_from_name
+from firestore_client import firestore_list, doc_to_dict, doc_id_from_name, is_quota_exceeded
 from firestore_sync import fetch_all_personnel, fetch_today_room_assignments
 from oncall_manager import OnCallManager
 from chat_service import ChatService
@@ -450,6 +450,7 @@ class AdminChangePasswordDialog(QDialog):
 class AdminApp(QMainWindow):
     rooms_data_updated = Signal(dict)
     personnel_synced = Signal(list, dict, bool)  # (doctor_names, room_doctor_assignments, silent)
+    personnel_sync_failed = Signal(str, bool)    # (error_message, silent)
 
     def __init__(self):
         super().__init__()
@@ -671,6 +672,7 @@ class AdminApp(QMainWindow):
 
         self.rooms_data_updated.connect(self.on_rooms_data_updated)
         self.personnel_synced.connect(self._on_personnel_synced)
+        self.personnel_sync_failed.connect(self._on_personnel_sync_failed)
 
         # Khởi tạo Dịch vụ & Cửa sổ Chat Điều Phối Nội Bộ cho Admin
         self.chat_service = ChatService(local_room_id="admin", local_doctor_name="Trung tâm Admin", parent=self)
@@ -688,7 +690,7 @@ class AdminApp(QMainWindow):
 
         self.timer_poll = QTimer(self)
         self.timer_poll.timeout.connect(self.poll_all_rooms_async)
-        self.timer_poll.start(3000)
+        self.timer_poll.start(45000)
         QTimer.singleShot(100, self.poll_all_rooms_async)
         QTimer.singleShot(250, lambda: self.sync_personnel_and_assignments_async(silent=True))
 
@@ -1151,29 +1153,53 @@ class AdminApp(QMainWindow):
         """Đồng bộ danh sách Bác sĩ từ collection 'personnel' và phân buồng từ 'assignments' (TaskView)."""
         if self._is_syncing_personnel:
             return
+        if silent and is_quota_exceeded():
+            return
         self._is_syncing_personnel = True
         self.btn_sync_personnel.setEnabled(False)
         self.btn_sync_personnel.setText("⏳ Đang đồng bộ...")
 
         def run():
             try:
-                personnel = fetch_all_personnel()
+                personnel = fetch_all_personnel(raise_on_error=not silent)
                 if personnel:
                     self.oncall_mgr.sync_from_firestore(personnel)
                     doc_names = [p["name"].strip() for p in personnel if p.get("name")]
                 else:
                     doc_names = [row[1].strip() for row in self.oncall_mgr.get_all() if row[1]]
+                    if not silent:
+                        self.personnel_sync_failed.emit(
+                            "Firestore trả về 0 bác sĩ đang hoạt động.\n"
+                            "Hệ thống đã giữ nguyên danh sách đã lưu trên máy.",
+                            silent,
+                        )
+                        return
 
-                today_assignments = fetch_today_room_assignments()
+                today_assignments = fetch_today_room_assignments(raise_on_error=not silent)
                 self.personnel_synced.emit(doc_names, today_assignments, silent)
             except Exception as e:
                 print(f"[AdminApp] Lỗi đồng bộ nhân sự & phân phòng: {e}")
-                doc_names = [row[1].strip() for row in self.oncall_mgr.get_all() if row[1]]
-                self.personnel_synced.emit(doc_names, {}, silent)
+                if not silent:
+                    self.personnel_sync_failed.emit(str(e), silent)
+                else:
+                    doc_names = [row[1].strip() for row in self.oncall_mgr.get_all() if row[1]]
+                    self.personnel_synced.emit(doc_names, {}, silent)
             finally:
                 self._is_syncing_personnel = False
 
         threading.Thread(target=run, daemon=True).start()
+
+    @Slot(str, bool)
+    def _on_personnel_sync_failed(self, err_msg: str, silent: bool):
+        self.btn_sync_personnel.setEnabled(True)
+        self.btn_sync_personnel.setText("🔄 Đồng bộ Nhân sự & Phân phòng")
+        if not silent:
+            QMessageBox.warning(
+                self,
+                "Lỗi đồng bộ Firestore",
+                f"Không thể đồng bộ danh sách Bác sĩ từ Firestore:\n{err_msg}\n\n"
+                "Hệ thống vẫn giữ nguyên danh sách đã lưu trên máy.",
+            )
 
     @Slot(list, dict, bool)
     def _on_personnel_synced(self, doc_names: list, room_assignments: dict, silent: bool):
@@ -1218,7 +1244,7 @@ class AdminApp(QMainWindow):
     # POLLING & ADMIN ACTIONS (HỖ TRỢ 11 PHÒNG)
     # =========================================================================
     def poll_all_rooms_async(self):
-        if self._is_polling:
+        if self._is_polling or self.isMinimized() or is_quota_exceeded():
             return
         self._is_polling = True
 
@@ -1227,7 +1253,7 @@ class AdminApp(QMainWindow):
                 today_str = datetime.now().strftime("%Y-%m-%d")
                 data_all = {}
                 try:
-                    docs = firestore_list("autoq_queues", page_size=30)
+                    docs = firestore_list("autoq_queues", page_size=30, raise_on_error=True)
                     for raw_doc in docs:
                         doc_id = doc_id_from_name(raw_doc)
                         if doc_id.startswith("room_"):
@@ -1238,6 +1264,7 @@ class AdminApp(QMainWindow):
                                     data_all[r_id] = firestore_queue._ensure_schema(parsed, r_id)
                 except Exception as e:
                     print(f"[AdminApp] Lỗi đọc danh sách phòng: {e}")
+                    return
 
                 for r_id in ALL_ROOM_IDS:
                     if r_id not in data_all:

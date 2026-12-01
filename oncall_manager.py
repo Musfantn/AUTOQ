@@ -137,29 +137,43 @@ class OnCallManager:
     # ─── Đồng bộ Firestore ────────────────────────────────────────────────────
 
     def sync_from_firestore(self, personnel_list: list[dict]) -> dict:
-        """Xóa toàn bộ danh sách cũ và thêm mới từ Firestore (chỉ bác sĩ).
+        """Cập nhật danh sách bác sĩ trực từ Firestore trong 1 transaction nguyên vẹn.
+        KHÔNG xóa dữ liệu cục bộ nếu danh sách trả về từ Firestore rỗng.
 
         Returns:
-            {"added": int, "updated": 0, "total": int}
+            {"added": int, "updated": 0, "total": int, "skipped_empty"?: bool}
         """
-        with self._lock:
-            self.conn.execute("DELETE FROM oncall_doctors")
-            self.conn.commit()
+        valid_items = [
+            p for p in (personnel_list or [])
+            if isinstance(p, dict) and str(p.get("name", "")).strip()
+        ]
+        if not valid_items:
+            print("[OnCallManager] Bỏ qua đồng bộ vì danh sách từ Firestore rỗng — giữ nguyên dữ liệu cục bộ.")
+            return {
+                "added": 0,
+                "updated": 0,
+                "total": len(self.get_all()),
+                "skipped_empty": True,
+            }
 
         added = 0
-        for p in personnel_list:
-            name  = p.get("name", "").strip()
-            phone = p.get("phone", "").strip()
-            role  = p.get("role", "doctor").strip()
-            spec  = p.get("specialty", "").strip()
-            fid   = p.get("id", "")
+        with self._lock:
+            self.conn.execute("DELETE FROM oncall_doctors")
+            for p in valid_items:
+                name  = str(p.get("name", "")).strip()
+                phone = str(p.get("phone", "")).strip()
+                role  = str(p.get("role", "doctor") or "doctor").strip()
+                spec  = str(p.get("specialty", "")).strip()
+                fid   = p.get("id", "")
+                self.conn.execute(
+                    "INSERT INTO oncall_doctors(name, phone, firestore_id, role, specialty) VALUES(?,?,?,?,?)",
+                    (name, phone, fid, role, spec)
+                )
+                added += 1
+            self.conn.commit()
+            cur = self.conn.cursor()
+            cur.execute("SELECT COUNT(*) FROM oncall_doctors")
+            total = cur.fetchone()[0]
 
-            if not name:
-                continue
-
-            self.add(name, phone, firestore_id=fid, role=role, specialty=spec)
-            added += 1
-
-        total = len(self.get_all())
         print(f"[OnCallManager] Sync: +{added} bác sĩ. Tổng: {total}")
         return {"added": added, "updated": 0, "total": total}

@@ -267,31 +267,59 @@ class UpdateDownloadWorker(QThread):
 
 # ─── KÍCH HOẠT CÀI ĐẶT NGẦM INNO SETUP (/VERYSILENT) & TỰ KHỞI ĐỘNG LẠI ────
 
-def _build_upgrade_batch_script(installer_path: str, current_exe: str, log_path: str) -> str:
-    """Tạo nội dung script nâng cấp: đóng triệt để tiến trình đang chạy, nâng quyền UAC (-Verb RunAs -Wait) và khởi động lại app."""
+def _build_upgrade_ps_script(
+    installer_path: str,
+    current_exe: str,
+    log_path: str,
+    current_pid: int | None = None,
+) -> str:
+    """Tạo script PowerShell độc lập để nâng cấp phần mềm:
+    1. Chờ tiến trình app hiện tại tự thoát êm (tối đa 5 giây)
+    2. Dừng sạch các tiến trình RadiologyQueue / AdminQueue còn sót (không dùng taskkill /T để không tự giết script nâng cấp)
+    3. Chạy bộ cài Inno Setup 7 với quyền Admin (-Verb RunAs -Wait) ở chế độ /VERYSILENT
+    4. Khởi động lại ứng dụng sau khi nâng cấp hoàn tất.
+    """
     ps_installer = str(installer_path).replace("'", "''")
+    ps_exe = str(current_exe).replace("'", "''")
     ps_log = str(log_path).replace("'", "''")
-    return f"""@echo off
-chcp 65001 >nul
-timeout /t 1 /nobreak >nul
-taskkill /F /IM RadiologyQueue.exe /T >nul 2>&1
-taskkill /F /IM AdminQueue.exe /T >nul 2>&1
-timeout /t 2 /nobreak >nul
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '{ps_installer}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/SP-','/LOG=\"{ps_log}\"' -Verb RunAs -Wait"
-timeout /t 2 /nobreak >nul
-if exist "{current_exe}" (
-    start "" "{current_exe}"
-)
-del "%~f0"
+    pid_val = int(current_pid) if current_pid else 0
+
+    return f"""$ErrorActionPreference = 'SilentlyContinue'
+$installer = '{ps_installer}'
+$currentExe = '{ps_exe}'
+$logPath = '{ps_log}'
+$appPid = {pid_val}
+
+if ($appPid -gt 0) {{
+    for ($i = 0; $i -lt 25; $i++) {{
+        $p = Get-Process -Id $appPid -ErrorAction SilentlyContinue
+        if (-not $p) {{ break }}
+        Start-Sleep -Milliseconds 200
+    }}
+}}
+
+Get-Process -Name 'RadiologyQueue','AdminQueue' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
+
+$logArg = '/LOG="' + $logPath + '"'
+$argsList = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/SP-', $logArg)
+
+try {{
+    Start-Process -FilePath $installer -ArgumentList $argsList -Verb RunAs -Wait -ErrorAction Stop
+}} catch {{
+    Start-Process -FilePath $installer -ArgumentList $argsList -Wait
+}}
+
+Start-Sleep -Seconds 2
+if ($currentExe -and (Test-Path -LiteralPath $currentExe)) {{
+    Start-Process -FilePath $currentExe
+}}
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 """
 
 
 def launch_silent_installer_and_restart(installer_path: str) -> bool:
-    """Tạo script chạy độc lập để:
-    1. Đợi ứng dụng hiện tại đóng hoàn toàn và buộc đóng mọi tiến trình con còn giữ khóa file
-    2. Chạy bộ cài Inno Setup 7 với quyền Admin (-Verb RunAs -Wait) ở chế độ /VERYSILENT (bảo toàn %PROGRAMDATA%)
-    3. Tự động mở lại ứng dụng sau khi nâng cấp xong.
-    """
+    """Tạo script PowerShell độc lập để chạy bộ cài Inno Setup 7 với quyền Admin và tự mở lại app."""
     if not os.path.exists(installer_path):
         return False
 
@@ -303,17 +331,33 @@ def launch_silent_installer_and_restart(installer_path: str) -> bool:
 
     update_dir = os.path.join(tempfile.gettempdir(), "AUTOQ_Update")
     os.makedirs(update_dir, exist_ok=True)
-    bat_path = os.path.join(update_dir, "run_autoq_upgrade.bat")
+    ps1_path = os.path.join(update_dir, "run_autoq_upgrade.ps1")
     log_path = os.path.join(update_dir, "install.log")
 
-    bat_content = _build_upgrade_batch_script(installer_path, current_exe, log_path)
+    ps_content = _build_upgrade_ps_script(
+        installer_path,
+        current_exe,
+        log_path,
+        current_pid=os.getpid(),
+    )
     try:
-        with open(bat_path, "w", encoding="utf-8") as f:
-            f.write(bat_content)
+        with open(ps1_path, "w", encoding="utf-8-sig") as f:
+            f.write(ps_content)
 
-        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        creation_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200) | getattr(
+            subprocess, "CREATE_NO_WINDOW", 0x08000000
+        )
         subprocess.Popen(
-            ["cmd.exe", "/c", bat_path],
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                ps1_path,
+            ],
             creationflags=creation_flags,
             close_fds=True,
         )
@@ -547,17 +591,20 @@ class UpdateDialog(QDialog):
 
     def _on_dl_finished(self, installer_path: str):
         self.progress_bar.setValue(100)
-        self.lbl_status.setText("✅ Đã tải & xác thực toàn vẹn tệp thành công! Đang khởi chạy nâng cấp tự động...")
+        self.lbl_status.setText("✅ Đã tải & xác thực toàn vẹn tệp thành công! Sẵn sàng nâng cấp.")
         self.lbl_status.setStyleSheet("font-size: 12px; font-weight: bold; color: #15803d;")
+
+        # Hiển thị thông báo TRƯỚC khi khởi chạy script nâng cấp & thoát app
+        QMessageBox.information(
+            self,
+            "Sẵn sàng nâng cấp phần mềm",
+            "Bộ cài đặt mới đã được tải về và xác thực an toàn!\n\n"
+            "Nhấn OK để phần mềm tự động đóng lại, tiến hành nâng cấp ngầm trong ~5–10 giây "
+            "(hãy chọn 'Yes' nếu Windows UAC hỏi quyền Quản trị) và tự mở lại phiên bản mới.",
+        )
 
         ok = launch_silent_installer_and_restart(installer_path)
         if ok:
-            QMessageBox.information(
-                self,
-                "Bắt đầu nâng cấp tự động",
-                "Bộ cài đặt đã sẵn sàng!\n\n"
-                "Phần mềm sẽ tự động đóng lại, nâng cấp ngầm trong ~5 giây và tự mở lại phiên bản mới.",
-            )
             QApplication.quit()
         else:
             self.btn_install.setEnabled(True)

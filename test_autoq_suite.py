@@ -53,7 +53,7 @@ from dashboard import Dashboard
 from chat_service import ChatService, is_message_relevant_for_room
 from chat_window import ChatWindow, ChatToastPopup
 from version import APP_VERSION, parse_semver, is_newer_version
-from updater import compute_file_sha256, UpdateDialog, AdminPublishUpdateDialog, _build_upgrade_batch_script
+from updater import compute_file_sha256, UpdateDialog, AdminPublishUpdateDialog, _build_upgrade_ps_script
 from user_guide_dialog import UserGuideDialog
 
 
@@ -571,16 +571,40 @@ class Test09_AutoUpdateAndVersionCheck(unittest.TestCase):
         self.assertEqual(guide.tabs.count(), 4)
         guide.close()
 
-    def test_upgrade_batch_script_has_taskkill_and_elevation(self):
-        script = _build_upgrade_batch_script(
-            r"C:\Temp\AUTOQ Setup\AUTOQ_Setup_v7.2.0.exe",
+    def test_upgrade_ps_script_syntax_and_safety(self):
+        import subprocess
+        import tempfile
+
+        script = _build_upgrade_ps_script(
+            r"C:\Temp\AUTOQ Setup\AUTOQ_Setup_v7.3.exe",
             r"C:\Program Files (x86)\AUTOQ\RadiologyQueue.exe",
             r"C:\Temp\AUTOQ Update\install.log",
+            current_pid=12345,
         )
-        self.assertIn("taskkill /F /IM RadiologyQueue.exe /T", script)
-        self.assertIn("taskkill /F /IM AdminQueue.exe /T", script)
+        self.assertIn("Stop-Process -Force", script)
         self.assertIn("-Verb RunAs -Wait", script)
         self.assertIn("/VERYSILENT", script)
+        self.assertNotIn("taskkill /F /IM RadiologyQueue.exe /T", script)
+
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".ps1", encoding="utf-8-sig", delete=False) as tf:
+            tf.write(script)
+            tmp_ps1 = tf.name
+        try:
+            ps_cmd = (
+                f"$errors = $null; "
+                f"[System.Management.Automation.Language.Parser]::ParseFile('{tmp_ps1}', [ref]$null, [ref]$errors) | Out-Null; "
+                f"if ($errors.Count -gt 0) {{ $errors | ForEach-Object {{ Write-Error $_.Message }}; exit 1 }}"
+            )
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, f"Lỗi cú pháp PowerShell: {proc.stderr}")
+        finally:
+            if os.path.exists(tmp_ps1):
+                os.remove(tmp_ps1)
 
 
 class Test10_FirestoreQuotaProtectionAndSyncSafety(unittest.TestCase):

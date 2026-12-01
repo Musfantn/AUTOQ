@@ -7,7 +7,7 @@
 ; ============================================================
 
 #define MyAppName      "AUTOQ - Chẩn đoán hình ảnh & TDCN"
-#define MyAppVersion   "7.3"
+#define MyAppVersion   "7.3.1"
 #define MyAppPublisher "Khoa Chẩn đoán hình ảnh và Thăm dò chức năng - Bệnh viện đa khoa Nam Hà Tĩnh"
 #define MySourceDir    "dist"
 
@@ -88,8 +88,8 @@ procedure KillRunningAutoQ();
 var
   ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM RadiologyQueue.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AdminQueue.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM RadiologyQueue.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AdminQueue.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(1200);
 end;
 

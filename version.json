@@ -1,10 +1,10 @@
 {
-  "latest_version": "7.3",
+  "latest_version": "7.3.1",
   "release_date": "2026-12-01",
-  "download_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.3/AUTOQ_Setup_v7.3.exe",
-  "fallback_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.3/AUTOQ_Setup_v7.3.exe",
-  "sha256": "319a95e69becb99e83bd67d47bca4b96e9a2426e089d753dfbb1f0de31d9c1b3",
+  "download_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.3.1/AUTOQ_Setup_v7.3.1.exe",
+  "fallback_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.3.1/AUTOQ_Setup_v7.3.1.exe",
+  "sha256": "4ae79829c4c43c0126ae31e30d7adcc048044e783435ddf142142e5a8c92e34b",
   "file_size_mb": 98.5,
   "is_mandatory": false,
-  "changelog": "- Đổi tên đơn vị hiển thị toàn hệ thống thành: Bệnh viện đa khoa Nam Hà Tĩnh\n- Đổi tên khoa thành: Khoa Chẩn đoán hình ảnh và Thăm dò chức năng (viết gọn: Chẩn đoán hình ảnh & TDCN) trên Màn hình TV, Bảng điều khiển, Cài đặt, Báo cáo Excel/Text, Cẩm nang hướng dẫn và Bộ cài đặt\n- Tích hợp toàn bộ bản vá ổn định từ v7.2.1 (đồng bộ Firestore chống 429, Loa 1-Doc Signal + UDP Unicast IP 172.16.101.52, cài đè Inno Setup không lỗi quyền)"
+  "changelog": "- Sửa lỗi Auto-Updater tự thoát app trước khi người dùng kịp bấm OK và không tự chạy bộ cài mới\n- Nâng cấp trình khởi chạy cài đặt sang script PowerShell (.ps1) độc lập, chờ thoát app sạch, chạy nâng quyền Admin UAC và tự khởi động lại bản mới\n- Bỏ cờ /T của taskkill trong Inno Setup để không tự kết liễu tiến trình nâng cấp\n- Giữ nguyên toàn bộ nâng cấp từ v7.3 (Bệnh viện đa khoa Nam Hà Tĩnh - Khoa Chẩn đoán hình ảnh và Thăm dò chức năng, đồng bộ Firestore chống 429, Loa 1-Doc Signal + Unicast IP 172.16.101.52)"
 }

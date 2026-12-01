@@ -6,7 +6,7 @@
 
 import re
 
-APP_VERSION = "7.3"
+APP_VERSION = "7.3.1"
 APP_RELEASE_DATE = "2026-12-01"
 GITHUB_REPO = "Musfantn/AUTOQ"
 

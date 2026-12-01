@@ -1,5 +1,5 @@
-# 📖 HƯỚNG DẪN SỬ DỤNG NHANH HỆ THỐNG GỌI SỐ & ĐIỀU PHỐI AUTOQ (v7.1.0)
-**Khoa Chẩn Đoán Hình Ảnh & Thăm Dò Chức Năng — BVĐK Thị Xã Kỳ Anh**
+# 📖 HƯỚNG DẪN SỬ DỤNG NHANH HỆ THỐNG GỌI SỐ & ĐIỀU PHỐI AUTOQ (v7.3)
+**Khoa Chẩn đoán hình ảnh và Thăm dò chức năng — Bệnh viện đa khoa Nam Hà Tĩnh**
 
 ---
 

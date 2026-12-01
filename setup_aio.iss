@@ -6,9 +6,9 @@
 ; - Kiểm soát lượng bệnh nhân, lịch mùa Đông/Hè, bảo mật mật khẩu & Báo cáo Realtime (Admin Center)
 ; ============================================================
 
-#define MyAppName      "AUTOQ - Hệ Thống Gọi Số Khoa CĐHA & TDCN"
-#define MyAppVersion   "7.2.1"
-#define MyAppPublisher "Khoa Chẩn Đoán Hình Ảnh - BVĐK Thị Xã Kỳ Anh"
+#define MyAppName      "AUTOQ - Chẩn đoán hình ảnh & TDCN"
+#define MyAppVersion   "7.3"
+#define MyAppPublisher "Khoa Chẩn đoán hình ảnh và Thăm dò chức năng - Bệnh viện đa khoa Nam Hà Tĩnh"
 #define MySourceDir    "dist"
 
 [Setup]

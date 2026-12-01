@@ -380,6 +380,8 @@ class Test07_SQLiteConcurrencyAndGUIComponents(unittest.TestCase):
 
     def test_gui_widgets_all_11_rooms(self):
         tv = TVDisplay("PHÒNG SIÊU ÂM 1")
+        self.assertEqual(tv.hospital_label.text(), "BỆNH VIỆN ĐA KHOA NAM HÀ TĨNH")
+        self.assertEqual(tv.dept_label.text(), "KHOA CHẨN ĐOÁN HÌNH ẢNH VÀ THĂM DÒ CHỨC NĂNG")
         for r_id in ALL_ROOM_IDS:
             r_name = get_room_display_name(r_id)
             tv.update_room(r_name)

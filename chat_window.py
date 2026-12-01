@@ -216,7 +216,7 @@ class ChatWindow(QWidget):
         self.chat_service = chat_service
         self.config = ConfigManager()
 
-        self.setWindowTitle("💬 Chat Nhanh Nội Bộ Khoa CĐHA & Thăm Dò Chức Năng (11 Phòng)")
+        self.setWindowTitle("💬 Chat Nhanh Nội Bộ — Chẩn đoán hình ảnh & TDCN (11 Phòng)")
         self.setMinimumSize(650, 620)
         self.setStyleSheet("""
             QWidget {

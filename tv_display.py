@@ -29,7 +29,7 @@ def resource_path(path):
 class TVDisplay(QWidget):
     def __init__(self, room_name="PHÒNG SIÊU ÂM 1"):
         super().__init__()
-        self.setWindowTitle("Hệ thống Gọi số - BVĐK Thị xã Kỳ Anh")
+        self.setWindowTitle("Hệ thống Gọi số - Bệnh viện đa khoa Nam Hà Tĩnh")
         self.setStyleSheet("background: white;")
 
         self._flash_count = 0
@@ -67,14 +67,14 @@ class TVDisplay(QWidget):
         title_container.setSpacing(4)
         title_container.setAlignment(Qt.AlignVCenter)
 
-        hospital = QLabel("BỆNH VIỆN ĐA KHOA THỊ XÃ KỲ ANH")
-        hospital.setStyleSheet("font-size: 36px; font-weight: bold; font-family: 'Arial';")
+        self.hospital_label = QLabel("BỆNH VIỆN ĐA KHOA NAM HÀ TĨNH")
+        self.hospital_label.setStyleSheet("font-size: 36px; font-weight: bold; font-family: 'Arial';")
 
-        dept = QLabel("KHOA CHẨN ĐOÁN HÌNH ẢNH")
-        dept.setStyleSheet("font-size: 30px; font-weight: bold; color: #E0E0E0; font-family: 'Arial';")
+        self.dept_label = QLabel("KHOA CHẨN ĐOÁN HÌNH ẢNH VÀ THĂM DÒ CHỨC NĂNG")
+        self.dept_label.setStyleSheet("font-size: 26px; font-weight: bold; color: #E0E0E0; font-family: 'Arial';")
 
-        title_container.addWidget(hospital)
-        title_container.addWidget(dept)
+        title_container.addWidget(self.hospital_label)
+        title_container.addWidget(self.dept_label)
 
         header_layout.addLayout(title_container)
         header_layout.addStretch()
@@ -376,8 +376,8 @@ class TVDisplay(QWidget):
             if pixmap.loadFromData(data):
                 self.set_logo_pixmap(pixmap)
                 return
-        self.logo.setText("BV KY ANH")
-        self.logo.setStyleSheet("font-size: 20px; color: white; font-weight: bold; border: 2px solid white; border-radius: 58px;")
+        self.logo.setText("BVĐK\nNAM HÀ TĨNH")
+        self.logo.setStyleSheet("font-size: 14px; color: white; font-weight: bold; border: 2px solid white; border-radius: 50px;")
 
     def set_logo_pixmap(self, pixmap):
         self.logo.setPixmap(pixmap.scaled(115, 115, Qt.KeepAspectRatio, Qt.SmoothTransformation))

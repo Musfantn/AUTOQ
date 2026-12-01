@@ -455,7 +455,7 @@ class AdminApp(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(
-            f"AUTOQ ADMIN CENTER v{APP_VERSION} - KIỂM SOÁT LƯỢNG BỆNH NHÂN & BÁO CÁO (11 PHÒNG)"
+            f"AUTOQ ADMIN CENTER v{APP_VERSION} - CHẨN ĐOÁN HÌNH ẢNH & TDCN - BVĐK NAM HÀ TĨNH"
         )
         self.resize(1280, 860)
 
@@ -1538,6 +1538,7 @@ class AdminApp(QMainWindow):
         try:
             scfg = get_seasonal_shift_config(datetime.now())
             styled_rows: list[tuple[list, str]] = [
+                (["BỆNH VIỆN ĐA KHOA NAM HÀ TĨNH — KHOA CHẨN ĐOÁN HÌNH ẢNH VÀ THĂM DÒ CHỨC NĂNG"], "meta"),
                 (["BÁO CÁO LƯỢNG BỆNH NHÂN VÀ THỜI GIAN THỰC HIỆN KHÁM / THĂM DÒ CHỨC NĂNG"], "title"),
                 ([f"Ngày xuất báo cáo: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')} ({scfg['season_badge']})"], "meta"),
                 ([f"Ca lọc báo cáo: {self.cbo_shift_filter.currentText()}"], "meta"),
@@ -1588,7 +1589,7 @@ class AdminApp(QMainWindow):
             scfg = get_seasonal_shift_config(now_dt)
             lines = [
                 "=" * 82,
-                "          BỆNH VIỆN ĐA KHOA THỊ XÃ KỲ ANH - KHOA CHẨN ĐOÁN HÌNH ẢNH",
+                "   BỆNH VIỆN ĐA KHOA NAM HÀ TĨNH - KHOA CHẨN ĐOÁN HÌNH ẢNH VÀ THĂM DÒ CHỨC NĂNG",
                 "      BÁO CÁO TỔNG HỢP LƯỢNG BỆNH NHÂN & THỜI GIAN BẮT ĐẦU CA ĐẦU TIÊN",
                 "=" * 82,
                 f"Thời gian xuất:               {now_str}",

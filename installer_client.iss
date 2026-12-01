@@ -5,7 +5,7 @@
 
 #define MyAppName      "AUTOQ - Gọi số Phòng khám & TV"
 #define MyAppVersion   "3.0"
-#define MyAppPublisher "BVĐK Thị xã Kỳ Anh"
+#define MyAppPublisher "Bệnh viện đa khoa Nam Hà Tĩnh"
 #define MyAppExeName   "RadiologyQueue.exe"
 #define MySourceDir    "dist"
 

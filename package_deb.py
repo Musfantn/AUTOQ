@@ -50,12 +50,12 @@ Version: {version}
 Section: utils
 Priority: optional
 Architecture: {arch}
-Maintainer: Khoa Chan Doan Hinh Anh - BVDK Ky Anh <admin@autoq.local>
+Maintainer: Khoa Chan Doan Hinh Anh & TDCN - BVDK Nam Ha Tinh <admin@autoq.local>
 Depends: python3 (>= 3.10), python3-pyside6, python3-google-api-core, python3-yaml, python3-requests
 Description: AutoQ Radiology Admin & Reporting Center (Ubuntu 26.04 / Linux)
  AutoQ Admin Center for real-time ultrasound rooms monitoring,
  patient throughput tracking, examination time metrics, and end-of-day reporting.
- Applied at Khoa Chan Doan Hinh Anh - BVDK Tx Ky Anh.
+ Applied at Khoa Chan Doan Hinh Anh va Tham Do Chuc Nang - BVDK Nam Ha Tinh.
 """.encode('utf-8')
 
         ti_ctrl = tarfile.TarInfo(name="./control")

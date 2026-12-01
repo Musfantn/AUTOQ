@@ -6,9 +6,9 @@
 ; - Đóng gói đầy đủ toàn bộ tài nguyên assets (logo.png, dingdong.wav, 29 file giọng đọc tts_offline/*.mp3)
 ; ============================================================
 
-#define MyAppName      "AUTOQ - Hệ Thống Gọi Số Khoa CĐHA & TDCN"
-#define MyAppVersion   "7.2.1"
-#define MyAppPublisher "Bs Nguyễn Việt Phương - BVĐK Thị Xã Kỳ Anh"
+#define MyAppName      "AUTOQ - Chẩn đoán hình ảnh & TDCN"
+#define MyAppVersion   "7.3"
+#define MyAppPublisher "Khoa Chẩn đoán hình ảnh và Thăm dò chức năng - Bệnh viện đa khoa Nam Hà Tĩnh"
 #define MyAppExeName   "RadiologyQueue.exe"
 #define MyAdminExeName "AdminQueue.exe"
 #define MySourceDir    "dist"

@@ -1,7 +1,7 @@
 # =============================================================================
 # AUTOQ (AUTOMATED QUEUE SYSTEM) — MASTER ARCHITECTURAL SPECIFICATION
 # =============================================================================
-> **Đơn vị triển khai**: Khoa Chẩn đoán Hình ảnh — Bệnh viện Đa khoa Thị xã Kỳ Anh, Hà Tĩnh  
+> **Đơn vị triển khai**: Khoa Chẩn đoán hình ảnh và Thăm dò chức năng — Bệnh viện đa khoa Nam Hà Tĩnh  
 > **Tác giả / Thiết kế hệ thống**: BS. Nguyễn Việt Phương  
 > **Phiên bản hệ thống**: v5.1 (Gọi số đơn giản theo phòng + Trạm Phát Loa Trung Tâm tại Phòng Siêu Âm 2 + Loa TTS Tiếng Việt Đa Tầng Online/Offline + Hỗ trợ Gọi lại & Qua lượt + Admin Giám sát Realtime)  
 > **Mục đích tài liệu**: Cung cấp toàn bộ ngữ cảnh kỹ thuật, kiến trúc mã nguồn, luồng dữ liệu, schema cơ sở dữ liệu và quy ước vận hành cho hệ thống AUTOQ.
@@ -10,7 +10,7 @@
 
 ## 1. TỔNG QUAN HỆ THỐNG (SYSTEM OVERVIEW & OBJECTIVES)
 
-**AUTOQ v5.1** là hệ thống phần mềm chuyên dụng điều phối gọi số thứ tự tự động, điều phối loa phát thanh trung tâm Tiếng Việt và giám sát tải lượng bệnh nhân tại **Khoa Chẩn đoán Hình ảnh - BVĐK Thị xã Kỳ Anh**:
+**AUTOQ v5.1** là hệ thống phần mềm chuyên dụng điều phối gọi số thứ tự tự động, điều phối loa phát thanh trung tâm Tiếng Việt và giám sát tải lượng bệnh nhân tại **Khoa Chẩn đoán hình ảnh và Thăm dò chức năng - Bệnh viện đa khoa Nam Hà Tĩnh**:
 1. **Gọi số đơn giản trực tiếp tại từng phòng (Room-Autonomous Number Queue — 11 Phòng Khám, Nội Soi & Thăm dò Chức năng)**:
    - Hỗ trợ đầy đủ **11 phòng**: **Phòng Siêu Âm 1..5**, **Phòng Nội Soi Tai Mũi Họng (TMH)**, **Phòng Nội Soi Tiêu Hóa (NSTH)**, **Phòng Điện Tâm Đồ (ĐTĐ)**, **Phòng Điện Não Đồ (ĐNĐ)**, **Phòng Đo Lưu Huyết Não (LHN)** và **Phòng Đo Chức Năng Hô Hấp (CNHH)**.
    - Bác sĩ / KTV tại từng phòng chủ động gọi bệnh nhân bằng số thứ tự tăng dần (`TIẾP THEO`), nhảy đến số bất kỳ (`NHẢY ĐẾN SỐ (SET)`), hoặc bật chế độ `GỌI CẤP CỨU` mà không phụ thuộc vào việc quét mã vạch hay đẩy tên từ quầy Kiosk.

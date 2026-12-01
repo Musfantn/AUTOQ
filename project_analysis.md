@@ -1,5 +1,5 @@
 # BÁO CÁO PHÂN TÍCH TOÀN BỘ DỰ ÁN AUTOQ (AUTOMATED QUEUE SYSTEM)
-> **Đơn vị áp dụng**: Khoa Chẩn đoán Hình ảnh - Bệnh viện Đa khoa Thị xã Kỳ Anh  
+> **Đơn vị áp dụng**: Khoa Chẩn đoán hình ảnh và Thăm dò chức năng - Bệnh viện đa khoa Nam Hà Tĩnh  
 > **Ngày cập nhật**: 05/08/2026  
 > **Phiên bản**: v4.0 (Tích hợp HIS REST Bridge + Cloud Firestore + TaskView Sync)
 
@@ -7,7 +7,7 @@
 
 ## 1. TỔNG QUAN DỰ ÁN (PROJECT OVERVIEW)
 
-**AUTOQ** là hệ thống phần mềm quản lý và điều phối hàng đợi thông minh dành riêng cho **Khoa Chẩn đoán Hình ảnh - Bệnh viện Đa khoa Thị xã Kỳ Anh**. Hệ thống giải quyết bài toán tiếp đón, phân luồng bệnh nhân siêu âm, tự động hóa quy trình gọi số, đồng bộ hiển thị màn hình TV lớn tại các phòng khám, và hỗ trợ chuyển đổi linh hoạt sang **Chế độ Phòng Trực** ngoài giờ.
+**AUTOQ** là hệ thống phần mềm quản lý và điều phối hàng đợi thông minh dành riêng cho **Khoa Chẩn đoán hình ảnh và Thăm dò chức năng - Bệnh viện đa khoa Nam Hà Tĩnh**. Hệ thống giải quyết bài toán tiếp đón, phân luồng bệnh nhân siêu âm, tự động hóa quy trình gọi số, đồng bộ hiển thị màn hình TV lớn tại các phòng khám, và hỗ trợ chuyển đổi linh hoạt sang **Chế độ Phòng Trực** ngoài giờ.
 
 ### Các mục tiêu chính:
 1. **Tiếp đón & Phân phòng tự động (Kiosk App)**: Cho phép quét mã vạch (Barcode) phiếu chỉ định hoặc tra cứu thông tin bệnh nhân từ **VNPT HIS**, sau đó phân bệnh nhân vào 5 phòng siêu âm với số thứ tự (STT) tự động tăng.

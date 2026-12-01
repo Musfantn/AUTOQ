@@ -95,7 +95,7 @@ class SettingsWindow(QWidget):
         self.oncall_mgr = OnCallManager()
         self._sync_worker = None
 
-        self.setWindowTitle("Cấu hình Hệ thống Gọi số & Trạm Loa Trung Tâm - BVĐK Kỳ Anh")
+        self.setWindowTitle("Cấu hình Hệ thống Gọi số & Trạm Loa Trung Tâm - BVĐK Nam Hà Tĩnh")
         self.setMinimumSize(640, 600)
         self.setStyleSheet("""
             QWidget {

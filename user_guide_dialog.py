@@ -263,7 +263,7 @@ class UserGuideDialog(QDialog):
 
         # Footer
         footer_row = QHBoxLayout()
-        lbl_foot = QLabel("Khoa Chẩn Đoán Hình Ảnh & Thăm Dò Chức Năng — BVĐK Thị Xã Kỳ Anh")
+        lbl_foot = QLabel("Khoa Chẩn đoán hình ảnh và Thăm dò chức năng — Bệnh viện đa khoa Nam Hà Tĩnh")
         lbl_foot.setStyleSheet("font-size: 12px; color: #64748b; font-weight: 600;")
 
         btn_close = QPushButton("Đóng hướng dẫn")

@@ -75,7 +75,7 @@ class Dashboard(QWidget):
         self.speaker_mode = SPEAKER_MODE_CLIENT
         self._cmd_lock = threading.Lock()
 
-        self.setWindowTitle(f"Bảng Điều Khiển Gọi Số Phòng Khám - BVĐK Kỳ Anh (v{APP_VERSION})")
+        self.setWindowTitle(f"Bảng Điều Khiển Gọi Số Phòng Khám - BVĐK Nam Hà Tĩnh (v{APP_VERSION})")
         self.setMinimumSize(860, 750)
 
         main_layout = QHBoxLayout(self)

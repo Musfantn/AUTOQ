@@ -1,10 +1,10 @@
 {
-  "latest_version": "7.2.1",
+  "latest_version": "7.3",
   "release_date": "2026-12-01",
-  "download_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.2.1/AUTOQ_Setup_v7.2.1.exe",
-  "fallback_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.2.1/AUTOQ_Setup_v7.2.1.exe",
-  "sha256": "d796e712eb501aaf713c2dbde1789b6b5832f71b1a3fb1ae160936a5b0bb1d93",
+  "download_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.3/AUTOQ_Setup_v7.3.exe",
+  "fallback_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.3/AUTOQ_Setup_v7.3.exe",
+  "sha256": "319a95e69becb99e83bd67d47bca4b96e9a2426e089d753dfbb1f0de31d9c1b3",
   "file_size_mb": 98.5,
   "is_mandatory": false,
-  "changelog": "- Sửa lỗi đồng bộ Firestore hiển thị 0 nhân sự & giữ an toàn danh sách bác sĩ cục bộ khi lỗi mạng / HTTP 429\n- Chặn bão ghi giả (phantom writes) & tối ưu giảm >95% lượt đọc Firestore để vận hành ổn định trong hạn mức miễn phí\n- Nâng cấp Trạm Loa Trung Tâm: kết hợp 1-Doc Firestore Signal (2,5 giây/lần) + UDP Unicast xuyên VLAN mặc định IP tĩnh Phòng 2 (172.16.101.52 / subnet 172.16.255.255)\n- Sửa lỗi không có quyền xóa/ghi đè thư mục khi cài lại bản mới (tự đóng tiến trình cũ, cấp quyền thư mục {app}, đồng bộ AppId & nâng quyền UAC khi tự cập nhật)"
+  "changelog": "- Đổi tên đơn vị hiển thị toàn hệ thống thành: Bệnh viện đa khoa Nam Hà Tĩnh\n- Đổi tên khoa thành: Khoa Chẩn đoán hình ảnh và Thăm dò chức năng (viết gọn: Chẩn đoán hình ảnh & TDCN) trên Màn hình TV, Bảng điều khiển, Cài đặt, Báo cáo Excel/Text, Cẩm nang hướng dẫn và Bộ cài đặt\n- Tích hợp toàn bộ bản vá ổn định từ v7.2.1 (đồng bộ Firestore chống 429, Loa 1-Doc Signal + UDP Unicast IP 172.16.101.52, cài đè Inno Setup không lỗi quyền)"
 }

@@ -1,10 +1,10 @@
 {
-  "latest_version": "7.3.1",
-  "release_date": "2026-12-01",
-  "download_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.3.1/AUTOQ_Setup_v7.3.1.exe",
-  "fallback_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.3.1/AUTOQ_Setup_v7.3.1.exe",
-  "sha256": "4ae79829c4c43c0126ae31e30d7adcc048044e783435ddf142142e5a8c92e34b",
+  "latest_version": "7.4",
+  "release_date": "2026-12-03",
+  "download_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.4/AUTOQ_Setup_v7.4.exe",
+  "fallback_url": "https://github.com/Musfantn/AUTOQ/releases/download/v7.4/AUTOQ_Setup_v7.4.exe",
+  "sha256": "15501725a1d5b01b23a4ef0a197de0730d46380f64230f9b29569f90215d2d9c",
   "file_size_mb": 98.5,
   "is_mandatory": false,
-  "changelog": "- Sửa lỗi Auto-Updater tự thoát app trước khi người dùng kịp bấm OK và không tự chạy bộ cài mới\n- Nâng cấp trình khởi chạy cài đặt sang script PowerShell (.ps1) độc lập, chờ thoát app sạch, chạy nâng quyền Admin UAC và tự khởi động lại bản mới\n- Bỏ cờ /T của taskkill trong Inno Setup để không tự kết liễu tiến trình nâng cấp\n- Giữ nguyên toàn bộ nâng cấp từ v7.3 (Bệnh viện đa khoa Nam Hà Tĩnh - Khoa Chẩn đoán hình ảnh và Thăm dò chức năng, đồng bộ Firestore chống 429, Loa 1-Doc Signal + Unicast IP 172.16.101.52)"
+  "changelog": "- Bổ sung tính năng Tự động phát hiện, tải ngầm và cài đặt bản mới hoàn toàn im lặng (Silent Auto-Update — không cần người dùng bấm xác nhận)\n- Tối ưu tiết kiệm quota Firestore: chỉ tự động kiểm tra cập nhật khi mở ứng dụng và định kỳ mỗi ngày 1 lần (24 giờ), đối chiếu thông minh giữa Cloud Firestore và GitHub Raw\n- Hỗ trợ nâng cấp ngầm không bật UAC (/CURRENTUSER /DIR=) trên các máy đã cấp quyền thư mục cài đặt, kèm hoãn tự động khi loa TTS đang đọc mời bệnh nhân và giới hạn chống vòng lặp cập nhật\n- Bổ sung tùy chọn bật/tắt tự động cập nhật ngầm trong Cấu hình phòng (mặc định: Bật)"
 }

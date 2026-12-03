@@ -7,7 +7,7 @@
 ; ============================================================
 
 #define MyAppName      "AUTOQ - Chẩn đoán hình ảnh & TDCN"
-#define MyAppVersion   "7.3.1"
+#define MyAppVersion   "7.4"
 #define MyAppPublisher "Khoa Chẩn đoán hình ảnh và Thăm dò chức năng - Bệnh viện đa khoa Nam Hà Tĩnh"
 #define MySourceDir    "dist"
 
@@ -33,6 +33,8 @@ SolidCompression=yes
 LZMAUseSeparateProcess=yes
 
 PrivilegesRequired=admin
+PrivilegesRequiredOverridesAllowed=commandline
+Uninstallable=IsAdminInstallMode
 AllowNoIcons=yes
 RestartIfNeededByRun=no
 CloseApplications=force
@@ -56,13 +58,13 @@ Name: "desktopicon";   Description: "Tạo shortcut trên Desktop";    GroupDesc
 Name: "startmenuicon"; Description: "Tạo shortcut trong Start Menu"; GroupDescription: "Tùy chọn Shortcut:"
 
 [Dirs]
-Name: "{app}"; Permissions: users-full
-Name: "{app}\assets"; Permissions: users-modify
-Name: "{app}\assets\tts_offline"; Permissions: users-modify
-Name: "{commonappdata}\AUTOQ"; Permissions: users-full
-Name: "{commonappdata}\AUTOQ\database"; Permissions: users-full
-Name: "{commonappdata}\AUTOQ\database\tts_cache"; Permissions: users-full
-Name: "{commonappdata}\AUTOQ\logs"; Permissions: users-full
+Name: "{app}"; Permissions: users-full; Check: IsAdminInstallMode
+Name: "{app}\assets"; Permissions: users-modify; Check: IsAdminInstallMode
+Name: "{app}\assets\tts_offline"; Permissions: users-modify; Check: IsAdminInstallMode
+Name: "{commonappdata}\AUTOQ"; Permissions: users-full; Check: IsAdminInstallMode
+Name: "{commonappdata}\AUTOQ\database"; Permissions: users-full; Check: IsAdminInstallMode
+Name: "{commonappdata}\AUTOQ\database\tts_cache"; Permissions: users-full; Check: IsAdminInstallMode
+Name: "{commonappdata}\AUTOQ\logs"; Permissions: users-full; Check: IsAdminInstallMode
 
 [Files]
 Source: "{#MySourceDir}\RadiologyQueue.exe"; DestDir: "{app}"; Components: clinic; Flags: ignoreversion restartreplace uninsrestartdelete
@@ -71,13 +73,13 @@ Source: "hospital.ico"; DestDir: "{app}"; Components: common; Flags: ignoreversi
 Source: "assets\*"; DestDir: "{app}\assets"; Components: common; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\AUTOQ - Gọi Số & Màn Hình TV"; Filename: "{app}\RadiologyQueue.exe"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: clinic
-Name: "{autodesktop}\AUTOQ - Gọi Số & Màn Hình TV"; Filename: "{app}\RadiologyQueue.exe"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: clinic; Tasks: desktopicon
+Name: "{group}\AUTOQ - Gọi Số & Màn Hình TV"; Filename: "{app}\RadiologyQueue.exe"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: clinic; Check: IsAdminInstallMode
+Name: "{autodesktop}\AUTOQ - Gọi Số & Màn Hình TV"; Filename: "{app}\RadiologyQueue.exe"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: clinic; Tasks: desktopicon; Check: IsAdminInstallMode
 
-Name: "{group}\AUTOQ - Quản Trị & Báo Cáo"; Filename: "{app}\AdminQueue.exe"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: admin
-Name: "{autodesktop}\AUTOQ - Quản Trị & Báo Cáo"; Filename: "{app}\AdminQueue.exe"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: admin; Tasks: desktopicon
+Name: "{group}\AUTOQ - Quản Trị & Báo Cáo"; Filename: "{app}\AdminQueue.exe"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: admin; Check: IsAdminInstallMode
+Name: "{autodesktop}\AUTOQ - Quản Trị & Báo Cáo"; Filename: "{app}\AdminQueue.exe"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: admin; Tasks: desktopicon; Check: IsAdminInstallMode
 
-Name: "{group}\Gỡ cài đặt AUTOQ"; Filename: "{uninstallexe}"
+Name: "{group}\Gỡ cài đặt AUTOQ"; Filename: "{uninstallexe}"; Check: IsAdminInstallMode
 
 [Run]
 Filename: "{app}\RadiologyQueue.exe"; Description: "Chạy Ứng dụng Gọi Số & TV Display"; WorkingDir: "{app}"; Components: clinic; Flags: nowait postinstall skipifsilent

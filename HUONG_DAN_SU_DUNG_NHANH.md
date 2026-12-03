@@ -1,4 +1,4 @@
-# 📖 HƯỚNG DẪN SỬ DỤNG NHANH HỆ THỐNG GỌI SỐ & ĐIỀU PHỐI AUTOQ (v7.3.1)
+# 📖 HƯỚNG DẪN SỬ DỤNG NHANH HỆ THỐNG GỌI SỐ & ĐIỀU PHỐI AUTOQ (v7.4)
 **Khoa Chẩn đoán hình ảnh và Thăm dò chức năng — Bệnh viện đa khoa Nam Hà Tĩnh**
 
 ---

@@ -16,7 +16,7 @@ from tts_service import TTSService
 from chat_service import ChatService
 from chat_window import ChatWindow, ChatToastPopup
 from version import APP_VERSION
-from updater import UpdateCheckWorker, UpdateDialog
+from updater import UpdateDialog, SilentAutoUpdater
 from user_guide_dialog import UserGuideDialog
 from speaker_hub import (
     CentralSpeakerHub,
@@ -340,10 +340,17 @@ class Dashboard(QWidget):
         self.heartbeat_timer.timeout.connect(self.poll_queue_once)
         self.heartbeat_timer.start(300000)
 
-        # Tự động kiểm tra bản cập nhật mới sau khi mở app 4 giây (không chặn UI)
+        # Tự động kiểm tra, tải và cài đặt ngầm bản cập nhật mới (không cần xác nhận)
         self._latest_update_meta = None
-        self._update_check_worker = None
-        QTimer.singleShot(4000, self._check_update_silently)
+        self.auto_updater = SilentAutoUpdater(
+            is_busy_callback=lambda: bool(self.tts._is_playing),
+            is_enabled_callback=lambda: str(self.config.get("auto_update_silent", "1")) != "0",
+            parent=self,
+        )
+        self.auto_updater.update_detected.connect(self._on_auto_update_detected)
+        self.auto_updater.download_progress.connect(self._on_auto_update_progress)
+        self.auto_updater.status_changed.connect(self._on_auto_update_status)
+        self.auto_updater.start()
 
     # ─── REALTIME LISTENER & CLOUD COMMANDS ──────────────────────────────────
 
@@ -926,23 +933,29 @@ class Dashboard(QWidget):
 
     # ─── TỰ ĐỘNG KIỂM TRA & CẬP NHẬT PHẦN MỀM ────────────────────────────────
 
-    def _check_update_silently(self):
-        if not self.isVisible() and not (hasattr(self, "mini") and self.mini.isVisible()):
-            return
-        if self._update_check_worker and self._update_check_worker.isRunning():
-            return
-        self._update_check_worker = UpdateCheckWorker()
-        self._update_check_worker.checked.connect(self._on_silent_update_checked)
-        self._update_check_worker.start()
-
-    def _on_silent_update_checked(self, meta: dict, has_new: bool):
+    def _on_auto_update_detected(self, meta: dict):
         self._latest_update_meta = meta
-        if has_new:
-            ver = meta.get("latest_version", "")
-            self.btn_update_banner.setText(f"⬆️ ĐÃ CÓ BẢN CẬP NHẬT MỚI (v{ver}) — BẤM ĐỂ CẬP NHẬT")
+        ver = meta.get("latest_version", "")
+        if str(self.config.get("auto_update_silent", "1")) != "0":
+            self.btn_update_banner.setText(
+                f"⬆️ Phát hiện bản mới v{ver} — Đang tự động cập nhật ngầm..."
+            )
+        else:
+            self.btn_update_banner.setText(
+                f"⬆️ ĐÃ CÓ BẢN CẬP NHẬT MỚI (v{ver}) — BẤM ĐỂ CẬP NHẬT"
+            )
+        self.btn_update_banner.setVisible(True)
+
+    def _on_auto_update_progress(self, ver: str, pct: int):
+        self.btn_update_banner.setText(
+            f"⬇️ Đang tự động tải bản mới v{ver} ({pct}%) — Sẽ tự cài đặt sau khi tải xong..."
+        )
+        self.btn_update_banner.setVisible(True)
+
+    def _on_auto_update_status(self, msg: str):
+        if msg:
+            self.btn_update_banner.setText(msg)
             self.btn_update_banner.setVisible(True)
-            if meta.get("is_mandatory") and self.isVisible():
-                self.open_update_dialog()
 
     def open_update_dialog(self):
         dlg = UpdateDialog(initial_meta=self._latest_update_meta, parent=self)
@@ -998,8 +1011,8 @@ class Dashboard(QWidget):
         self.speaker_hub.stop_hub()
         if hasattr(self, "chat_service"):
             self.chat_service.stop()
-        if hasattr(self, "_update_check_worker") and self._update_check_worker and self._update_check_worker.isRunning():
-            self._update_check_worker.wait(1000)
+        if hasattr(self, "auto_updater"):
+            self.auto_updater.stop()
         if hasattr(self, "heartbeat_timer"):
             self.heartbeat_timer.stop()
         for child_win in ("mini", "settings_window", "oncall_setup_window", "chat_window", "chat_toast", "tv"):

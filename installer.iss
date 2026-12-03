@@ -7,7 +7,7 @@
 ; ============================================================
 
 #define MyAppName      "AUTOQ - Chẩn đoán hình ảnh & TDCN"
-#define MyAppVersion   "7.3.1"
+#define MyAppVersion   "7.4"
 #define MyAppPublisher "Khoa Chẩn đoán hình ảnh và Thăm dò chức năng - Bệnh viện đa khoa Nam Hà Tĩnh"
 #define MyAppExeName   "RadiologyQueue.exe"
 #define MyAdminExeName "AdminQueue.exe"
@@ -35,6 +35,8 @@ SolidCompression=yes
 LZMAUseSeparateProcess=yes
 
 PrivilegesRequired=admin
+PrivilegesRequiredOverridesAllowed=commandline
+Uninstallable=IsAdminInstallMode
 AllowNoIcons=yes
 RestartIfNeededByRun=no
 CloseApplications=force
@@ -58,13 +60,13 @@ Name: "desktopicon";   Description: "Tạo shortcut trên Desktop";    GroupDesc
 Name: "startmenuicon"; Description: "Tạo shortcut trong Start Menu"; GroupDescription: "Shortcut:"
 
 [Dirs]
-Name: "{app}"; Permissions: users-full
-Name: "{app}\assets"; Permissions: users-modify
-Name: "{app}\assets\tts_offline"; Permissions: users-modify
-Name: "{commonappdata}\AUTOQ"; Permissions: users-full
-Name: "{commonappdata}\AUTOQ\database"; Permissions: users-full
-Name: "{commonappdata}\AUTOQ\database\tts_cache"; Permissions: users-full
-Name: "{commonappdata}\AUTOQ\logs"; Permissions: users-full
+Name: "{app}"; Permissions: users-full; Check: IsAdminInstallMode
+Name: "{app}\assets"; Permissions: users-modify; Check: IsAdminInstallMode
+Name: "{app}\assets\tts_offline"; Permissions: users-modify; Check: IsAdminInstallMode
+Name: "{commonappdata}\AUTOQ"; Permissions: users-full; Check: IsAdminInstallMode
+Name: "{commonappdata}\AUTOQ\database"; Permissions: users-full; Check: IsAdminInstallMode
+Name: "{commonappdata}\AUTOQ\database\tts_cache"; Permissions: users-full; Check: IsAdminInstallMode
+Name: "{commonappdata}\AUTOQ\logs"; Permissions: users-full; Check: IsAdminInstallMode
 
 [Files]
 ; Các file thực thi độc lập (đã tích hợp Python runtime, PySide6, QtMultimedia FFmpeg)
@@ -79,13 +81,13 @@ Source: "assets\*"; DestDir: "{app}\assets"; Components: common; Flags: ignoreve
 
 [Icons]
 ; Shortcut Start Menu
-Name: "{group}\AUTOQ - Gọi Số & Màn Hình TV"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: clinic
-Name: "{group}\AUTOQ - Quản Trị & Báo Cáo (Admin)"; Filename: "{app}\{#MyAdminExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: admin
-Name: "{group}\Gỡ cài đặt AUTOQ"; Filename: "{uninstallexe}"
+Name: "{group}\AUTOQ - Gọi Số & Màn Hình TV"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: clinic; Check: IsAdminInstallMode
+Name: "{group}\AUTOQ - Quản Trị & Báo Cáo (Admin)"; Filename: "{app}\{#MyAdminExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: admin; Check: IsAdminInstallMode
+Name: "{group}\Gỡ cài đặt AUTOQ"; Filename: "{uninstallexe}"; Check: IsAdminInstallMode
 
 ; Shortcut Desktop
-Name: "{autodesktop}\AUTOQ - Gọi Số & Màn Hình TV"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: clinic; Tasks: desktopicon
-Name: "{autodesktop}\AUTOQ - Quản Trị & Báo Cáo (Admin)"; Filename: "{app}\{#MyAdminExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: admin; Tasks: desktopicon
+Name: "{autodesktop}\AUTOQ - Gọi Số & Màn Hình TV"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: clinic; Tasks: desktopicon; Check: IsAdminInstallMode
+Name: "{autodesktop}\AUTOQ - Quản Trị & Báo Cáo (Admin)"; Filename: "{app}\{#MyAdminExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\hospital.ico"; Components: admin; Tasks: desktopicon; Check: IsAdminInstallMode
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Chạy AUTOQ Gọi Số & TV Display ngay bây giờ"; WorkingDir: "{app}"; Components: clinic; Flags: nowait postinstall skipifsilent

@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QTextEdit, QFrame, QMessageBox, QLineEdit,
     QFormLayout, QCheckBox, QFileDialog, QApplication
 )
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QObject, QThread, QTimer, Signal
 
 from firestore_client import firestore_get_parsed, firestore_set, _log
 from version import (
@@ -36,6 +36,7 @@ from version import (
     GITHUB_RAW_VERSION_URL,
     GITHUB_LATEST_RELEASE_API,
     DEFAULT_GITHUB_DOWNLOAD_URL,
+    parse_semver,
     is_newer_version,
 )
 
@@ -73,19 +74,22 @@ def _normalize_update_meta(raw: dict) -> dict:
 
 def fetch_update_metadata() -> dict:
     """Truy vấn thông tin phiên bản mới nhất theo thứ tự ưu tiên:
-    1. Cloud Firestore (autoq_queues/app_update_meta)
-    2. GitHub Raw CDN (version.json trên nhánh main)
+    1. Cloud Firestore (autoq_queues/app_update_meta) — nếu đã có bản mới hơn thì trả về ngay (1 read)
+    2. GitHub Raw CDN (version.json trên nhánh main) — tự kiểm tra thêm nếu Firestore chưa có hoặc bằng/cũ hơn bản hiện tại
     3. GitHub Releases REST API
     """
+    fs_meta: dict | None = None
     # 1. Thử đọc từ Cloud Firestore trước (nhanh, không giới hạn rate-limit IP chung)
     try:
         fs_data = firestore_get_parsed(UPDATE_FIRESTORE_PATH)
         if isinstance(fs_data, dict) and fs_data.get("latest_version"):
-            return _normalize_update_meta(fs_data)
+            fs_meta = _normalize_update_meta(fs_data)
+            if is_newer_version(fs_meta["latest_version"], APP_VERSION):
+                return fs_meta
     except Exception as e:
         _log(f"[Updater] Lỗi đọc Firestore update meta: {e}")
 
-    # 2. Dự phòng: Đọc version.json từ GitHub Raw CDN
+    # 2. Dự phòng / Đối chiếu: Đọc version.json từ GitHub Raw CDN
     try:
         url = f"{GITHUB_RAW_VERSION_URL}?t={int(time.time())}"
         req = urllib.request.Request(
@@ -95,15 +99,19 @@ def fetch_update_metadata() -> dict:
         with urllib.request.urlopen(req, timeout=8) as resp:
             raw_json = json.loads(resp.read().decode("utf-8"))
             if isinstance(raw_json, dict) and raw_json.get("latest_version"):
-                meta = _normalize_update_meta(raw_json)
-                # Đồng bộ ngược lên Firestore nếu Firestore chưa có
-                try:
-                    firestore_set(UPDATE_FIRESTORE_PATH, meta)
-                except Exception:
-                    pass
-                return meta
+                raw_meta = _normalize_update_meta(raw_json)
+                if not fs_meta or parse_semver(raw_meta["latest_version"]) > parse_semver(fs_meta["latest_version"]):
+                    try:
+                        firestore_set(UPDATE_FIRESTORE_PATH, raw_meta)
+                    except Exception:
+                        pass
+                    return raw_meta
+                return fs_meta
     except Exception as e:
         _log(f"[Updater] Không đọc được GitHub Raw version.json: {e}")
+
+    if fs_meta is not None:
+        return fs_meta
 
     # 3. Dự phòng cuối: GitHub Releases REST API
     try:
@@ -199,6 +207,19 @@ class UpdateDownloadWorker(QThread):
         expected_sha256 = (self.meta.get("sha256") or "").strip().lower()
         expected_mb = float(self.meta.get("file_size_mb") or 98.6)
 
+        # Kiểm tra xem tệp bộ cài đã được tải sẵn & khớp SHA-256 trước đó hay chưa
+        if os.path.exists(dest_path) and os.path.getsize(dest_path) >= 1024 * 100:
+            try:
+                with open(dest_path, "rb") as chk_f:
+                    magic = chk_f.read(2)
+                if magic == b"MZ" and (not expected_sha256 or compute_file_sha256(dest_path) == expected_sha256):
+                    cached_mb = round(os.path.getsize(dest_path) / (1024 * 1024), 1)
+                    self.progress.emit(100, cached_mb, cached_mb)
+                    self.finished_download.emit(dest_path)
+                    return
+            except Exception:
+                pass
+
         last_err = ""
         for url in urls:
             if self._cancelled:
@@ -273,10 +294,10 @@ def _build_upgrade_ps_script(
     log_path: str,
     current_pid: int | None = None,
 ) -> str:
-    """Tạo script PowerShell độc lập để nâng cấp phần mềm:
+    """Tạo script PowerShell độc lập để nâng cấp phần mềm không cần tương tác:
     1. Chờ tiến trình app hiện tại tự thoát êm (tối đa 5 giây)
-    2. Dừng sạch các tiến trình RadiologyQueue / AdminQueue còn sót (không dùng taskkill /T để không tự giết script nâng cấp)
-    3. Chạy bộ cài Inno Setup 7 với quyền Admin (-Verb RunAs -Wait) ở chế độ /VERYSILENT
+    2. Dừng sạch các tiến trình RadiologyQueue / AdminQueue còn sót (không dùng taskkill /T)
+    3. Ưu tiên chạy /VERYSILENT không bật UAC nếu đã có quyền Admin hoặc thư mục cài đặt cho phép Users ghi (/CURRENTUSER /DIR=); fallback -Verb RunAs nếu cần
     4. Khởi động lại ứng dụng sau khi nâng cấp hoàn tất.
     """
     ps_installer = str(installer_path).replace("'", "''")
@@ -302,12 +323,41 @@ Get-Process -Name 'RadiologyQueue','AdminQueue' -ErrorAction SilentlyContinue | 
 Start-Sleep -Seconds 1
 
 $logArg = '/LOG="' + $logPath + '"'
-$argsList = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/SP-', $logArg)
+$baseArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/SP-', $logArg)
 
-try {{
-    Start-Process -FilePath $installer -ArgumentList $argsList -Verb RunAs -Wait -ErrorAction Stop
-}} catch {{
-    Start-Process -FilePath $installer -ArgumentList $argsList -Wait
+$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$installDir = ''
+if ($currentExe) {{
+    $installDir = Split-Path -Parent $currentExe
+}}
+
+$canWriteDir = $false
+if ($installDir -and (Test-Path -LiteralPath $installDir)) {{
+    $probeFile = Join-Path $installDir '.autoq_write_probe'
+    try {{
+        [System.IO.File]::WriteAllText($probeFile, 'ok')
+        Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue
+        $canWriteDir = $true
+    }} catch {{
+        $canWriteDir = $false
+    }}
+}}
+
+if ($isAdmin) {{
+    Start-Process -FilePath $installer -ArgumentList $baseArgs -Wait
+}} elseif ($canWriteDir) {{
+    $dirArg = '/DIR="' + $installDir + '"'
+    $userArgs = @('/CURRENTUSER', $dirArg) + $baseArgs
+    $proc = Start-Process -FilePath $installer -ArgumentList $userArgs -PassThru -Wait
+    if ($proc -and $proc.ExitCode -ne 0) {{
+        Start-Process -FilePath $installer -ArgumentList $baseArgs -Verb RunAs -Wait
+    }}
+}} else {{
+    try {{
+        Start-Process -FilePath $installer -ArgumentList $baseArgs -Verb RunAs -Wait -ErrorAction Stop
+    }} catch {{
+        Start-Process -FilePath $installer -ArgumentList $baseArgs -Wait
+    }}
 }}
 
 Start-Sleep -Seconds 2
@@ -319,7 +369,7 @@ Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction Silent
 
 
 def launch_silent_installer_and_restart(installer_path: str) -> bool:
-    """Tạo script PowerShell độc lập để chạy bộ cài Inno Setup 7 với quyền Admin và tự mở lại app."""
+    """Tạo script PowerShell độc lập để chạy bộ cài Inno Setup 7 (/VERYSILENT) và tự mở lại app."""
     if not os.path.exists(installer_path):
         return False
 
@@ -365,6 +415,208 @@ def launch_silent_installer_and_restart(installer_path: str) -> bool:
     except Exception as e:
         _log(f"[Updater] Lỗi kích hoạt bộ cài đặt: {e}")
         return False
+
+
+# ─── TRÌNH TỰ ĐỘNG PHÁT HIỆN & CẬP NHẬT NGẦM KHÔNG CẦN XÁC NHẬN ──────────────
+
+AUTO_UPDATE_INITIAL_DELAY_MS = 5000
+AUTO_UPDATE_POLL_INTERVAL_MS = 24 * 60 * 60 * 1000  # 1 lần/ngày (24 giờ) để tiết kiệm quota Firestore
+AUTO_UPDATE_RETRY_COOLDOWN_SEC = 1800
+AUTO_UPDATE_MAX_ATTEMPTS = 2
+
+
+class SilentAutoUpdater(QObject):
+    """Dịch vụ chạy ngầm định kỳ phát hiện phiên bản mới trên Server, tự động tải về,
+    kiểm tra SHA-256 và âm thầm cài đè + khởi động lại ứng dụng mà không hỏi xác nhận.
+    """
+
+    update_detected = Signal(dict)
+    download_progress = Signal(str, int)  # (version, percent)
+    status_changed = Signal(str)
+
+    def __init__(
+        self,
+        is_busy_callback=None,
+        is_enabled_callback=None,
+        force_allow_non_frozen: bool = False,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._is_busy_callback = is_busy_callback
+        self._is_enabled_callback = is_enabled_callback
+        self._force_allow_non_frozen = bool(force_allow_non_frozen)
+
+        self.latest_meta: dict | None = None
+        self._check_worker: UpdateCheckWorker | None = None
+        self._dl_worker: UpdateDownloadWorker | None = None
+        self._installing = False
+        self._pending_installer_path = ""
+        self._defer_checks = 0
+        self._stopped = False
+
+        self._init_timer = QTimer(self)
+        self._init_timer.setSingleShot(True)
+        self._init_timer.timeout.connect(self.check_now)
+
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(AUTO_UPDATE_POLL_INTERVAL_MS)
+        self._poll_timer.timeout.connect(self.check_now)
+
+        self._defer_timer = QTimer(self)
+        self._defer_timer.setSingleShot(True)
+        self._defer_timer.timeout.connect(self._try_execute_silent_install)
+
+    @staticmethod
+    def _get_attempt_state_path() -> str:
+        update_dir = os.path.join(tempfile.gettempdir(), "AUTOQ_Update")
+        os.makedirs(update_dir, exist_ok=True)
+        return os.path.join(update_dir, "last_auto_attempt.json")
+
+    def _read_attempt_state(self) -> dict:
+        path = self._get_attempt_state_path()
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, dict):
+                        return data
+            except Exception:
+                pass
+        return {}
+
+    def _can_attempt_auto_install(self, version: str) -> bool:
+        ver = str(version or "").strip()
+        if not ver:
+            return False
+        state = self._read_attempt_state()
+        if str(state.get("version") or "").strip() != ver:
+            return True
+        attempts = int(state.get("attempts") or 0)
+        last_ts = float(state.get("ts") or 0.0)
+        if attempts >= AUTO_UPDATE_MAX_ATTEMPTS and (time.time() - last_ts) < AUTO_UPDATE_RETRY_COOLDOWN_SEC:
+            return False
+        return True
+
+    def _record_auto_attempt(self, version: str) -> None:
+        ver = str(version or "").strip()
+        state = self._read_attempt_state()
+        if str(state.get("version") or "").strip() == ver:
+            attempts = int(state.get("attempts") or 0) + 1
+        else:
+            attempts = 1
+        payload = {"version": ver, "attempts": attempts, "ts": time.time()}
+        try:
+            with open(self._get_attempt_state_path(), "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def _is_enabled(self) -> bool:
+        if callable(self._is_enabled_callback):
+            try:
+                return bool(self._is_enabled_callback())
+            except Exception:
+                return True
+        return True
+
+    def start(self) -> None:
+        self._stopped = False
+        self._init_timer.start(AUTO_UPDATE_INITIAL_DELAY_MS)
+        self._poll_timer.start()
+
+    def stop(self) -> None:
+        self._stopped = True
+        self._init_timer.stop()
+        self._poll_timer.stop()
+        self._defer_timer.stop()
+        if self._dl_worker and self._dl_worker.isRunning():
+            self._dl_worker.cancel()
+            self._dl_worker.wait(1000)
+        if self._check_worker and self._check_worker.isRunning():
+            self._check_worker.wait(1000)
+
+    def check_now(self) -> None:
+        if self._stopped or self._installing:
+            return
+        if self._check_worker and self._check_worker.isRunning():
+            return
+        if self._dl_worker and self._dl_worker.isRunning():
+            return
+
+        self._check_worker = UpdateCheckWorker(self)
+        self._check_worker.checked.connect(self._on_checked)
+        self._check_worker.error.connect(self._on_check_error)
+        self._check_worker.start()
+
+    def _on_check_error(self, err_msg: str) -> None:
+        _log(f"[SilentAutoUpdater] Kiểm tra cập nhật thất bại: {err_msg}")
+
+    def _on_checked(self, meta: dict, has_new: bool) -> None:
+        if self._stopped:
+            return
+        self.latest_meta = meta
+        if not has_new:
+            return
+
+        self.update_detected.emit(meta)
+        ver = str(meta.get("latest_version") or "").strip()
+
+        if not self._is_enabled():
+            return
+        if not getattr(sys, "frozen", False) and not self._force_allow_non_frozen:
+            return
+        if not self._can_attempt_auto_install(ver):
+            self.status_changed.emit(
+                f"⬆️ Đã có bản mới v{ver} (tạm hoãn tự cài — bấm để cập nhật)"
+            )
+            return
+
+        self.status_changed.emit(f"⬇️ Phát hiện v{ver} — Đang tự động tải ngầm...")
+        self._dl_worker = UpdateDownloadWorker(meta)
+        self._dl_worker.progress.connect(lambda pct, _dl, _tot, v=ver: self.download_progress.emit(v, pct))
+        self._dl_worker.finished_download.connect(self._on_download_finished)
+        self._dl_worker.error.connect(self._on_download_error)
+        self._dl_worker.start()
+
+    def _on_download_error(self, err_msg: str) -> None:
+        _log(f"[SilentAutoUpdater] Lỗi tải ngầm bản mới: {err_msg}")
+        ver = str((self.latest_meta or {}).get("latest_version") or "")
+        self.status_changed.emit(f"⬆️ Có bản mới v{ver} — Lỗi tải ngầm, bấm để thử lại")
+
+    def _on_download_finished(self, installer_path: str) -> None:
+        if self._stopped or not installer_path:
+            return
+        self._pending_installer_path = installer_path
+        self._defer_checks = 0
+        self._try_execute_silent_install()
+
+    def _try_execute_silent_install(self) -> None:
+        if self._stopped or self._installing or not self._pending_installer_path:
+            return
+
+        is_busy = False
+        if callable(self._is_busy_callback):
+            try:
+                is_busy = bool(self._is_busy_callback())
+            except Exception:
+                is_busy = False
+
+        if is_busy and self._defer_checks < 20:
+            self._defer_checks += 1
+            self._defer_timer.start(500)
+            return
+
+        ver = str((self.latest_meta or {}).get("latest_version") or "").strip()
+        self._installing = True
+        self._record_auto_attempt(ver)
+        self.status_changed.emit(f"⚙️ Đang tự động nâng cấp lên v{ver} và khởi động lại...")
+
+        ok = launch_silent_installer_and_restart(self._pending_installer_path)
+        if ok:
+            QApplication.quit()
+        else:
+            self._installing = False
+            self.status_changed.emit(f"⚠️ Không thể tự nâng cấp v{ver} — bấm để cài thủ công")
 
 
 # ─── HỘP THOẠI KIỂM TRA & CẬP NHẬT PHẦN MỀM (UPDATEDIALOG) ──────────────────

@@ -53,7 +53,7 @@ from dashboard import Dashboard
 from chat_service import ChatService, is_message_relevant_for_room
 from chat_window import ChatWindow, ChatToastPopup
 from version import APP_VERSION, parse_semver, is_newer_version
-from updater import compute_file_sha256, UpdateDialog, AdminPublishUpdateDialog, _build_upgrade_ps_script
+from updater import compute_file_sha256, UpdateDialog, AdminPublishUpdateDialog, SilentAutoUpdater, _build_upgrade_ps_script
 from user_guide_dialog import UserGuideDialog
 
 
@@ -418,6 +418,8 @@ class Test07_SQLiteConcurrencyAndGUIComponents(unittest.TestCase):
         duty_dlg = DutyModeDialog(OnCallManager())
         self.assertFalse(duty_dlg.combo.view().window().testAttribute(Qt.WA_TranslucentBackground))
         duty_dlg.close()
+        if hasattr(duty_dlg, "_worker") and duty_dlg._worker.isRunning():
+            duty_dlg._worker.wait(8000)
 
         admin = AdminApp()
         self.assertEqual(len(admin.room_cards), 11)
@@ -450,6 +452,10 @@ class Test07_SQLiteConcurrencyAndGUIComponents(unittest.TestCase):
             if os.path.exists(tmp_xlsx):
                 os.remove(tmp_xlsx)
 
+        admin.timer_clock.stop()
+        admin.timer_poll.stop()
+        admin.chat_service.stop()
+        admin.auto_updater.stop()
         admin.close()
         sw.close()
         tv.close()
@@ -461,6 +467,7 @@ class Test07_SQLiteConcurrencyAndGUIComponents(unittest.TestCase):
         dash.stop_realtime_listener()
         dash.speaker_hub.stop_hub()
         dash.heartbeat_timer.stop()
+        dash.auto_updater.stop()
 
         dash.latest_queue_data = firestore_queue._new_queue("1")
         # Giả lập bác sĩ bấm liên tiếp 3 lần (Optimistic UI 0ms trước khi HTTP kịp trả về)
@@ -582,6 +589,10 @@ class Test09_AutoUpdateAndVersionCheck(unittest.TestCase):
             current_pid=12345,
         )
         self.assertIn("Stop-Process -Force", script)
+        self.assertIn("$isAdmin", script)
+        self.assertIn("$canWriteDir", script)
+        self.assertIn("/CURRENTUSER", script)
+        self.assertIn("/DIR=", script)
         self.assertIn("-Verb RunAs -Wait", script)
         self.assertIn("/VERYSILENT", script)
         self.assertNotIn("taskkill /F /IM RadiologyQueue.exe /T", script)
@@ -605,6 +616,49 @@ class Test09_AutoUpdateAndVersionCheck(unittest.TestCase):
         finally:
             if os.path.exists(tmp_ps1):
                 os.remove(tmp_ps1)
+
+    def test_silent_auto_updater_flow_and_anti_loop(self):
+        import tempfile
+        import updater
+        from unittest.mock import patch
+
+        self.assertEqual(updater.AUTO_UPDATE_POLL_INTERVAL_MS, 24 * 60 * 60 * 1000)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            busy_flag = {"busy": True}
+            with patch("updater.tempfile.gettempdir", return_value=tmp_dir), \
+                 patch("updater.launch_silent_installer_and_restart", return_value=True) as mock_launch, \
+                 patch("updater.QApplication.quit") as mock_quit:
+                sau = SilentAutoUpdater(
+                    is_busy_callback=lambda: busy_flag["busy"],
+                    is_enabled_callback=lambda: True,
+                    force_allow_non_frozen=True,
+                )
+                try:
+                    sau.latest_meta = {"latest_version": "9.9.9"}
+                    installer_dummy = os.path.join(tmp_dir, "AUTOQ_Setup_v9.9.9.exe")
+                    with open(installer_dummy, "wb") as f:
+                        f.write(b"MZ" + b"\x00" * 1024)
+
+                    # 1. Khi loa đang bận -> tạm hoãn chưa quit
+                    sau._on_download_finished(installer_dummy)
+                    self.assertEqual(mock_launch.call_count, 0)
+                    self.assertEqual(mock_quit.call_count, 0)
+                    self.assertTrue(sau._defer_timer.isActive())
+
+                    # 2. Khi loa hết bận -> tự kích hoạt cài đặt & quit không cần QMessageBox
+                    busy_flag["busy"] = False
+                    sau._try_execute_silent_install()
+                    self.assertEqual(mock_launch.call_count, 1)
+                    self.assertEqual(mock_quit.call_count, 1)
+
+                    # 3. Cơ chế chống vòng lặp: sau tối đa 2 lần thử cùng 1 bản trong 30 phút -> tạm dừng
+                    self.assertTrue(sau._can_attempt_auto_install("9.9.9"))
+                    sau._record_auto_attempt("9.9.9")
+                    self.assertFalse(sau._can_attempt_auto_install("9.9.9"))
+                    self.assertTrue(sau._can_attempt_auto_install("9.9.10"))
+                finally:
+                    sau.stop()
 
 
 class Test10_FirestoreQuotaProtectionAndSyncSafety(unittest.TestCase):

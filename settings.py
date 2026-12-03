@@ -283,6 +283,8 @@ class SettingsWindow(QWidget):
         vol_row.addWidget(self.btn_test_tts)
 
         # 7. Phiên bản & Kiểm tra cập nhật phần mềm tự động
+        update_box = QVBoxLayout()
+        update_box.setSpacing(6)
         update_row = QHBoxLayout()
         update_row.setSpacing(10)
         self.lbl_version_info = QLabel(f"Phiên bản hiện tại: v{APP_VERSION}")
@@ -300,6 +302,16 @@ class SettingsWindow(QWidget):
         update_row.addWidget(self.lbl_version_info)
         update_row.addStretch()
         update_row.addWidget(self.btn_check_update)
+
+        self.chk_auto_update_silent = QCheckBox(
+            "Tự động phát hiện, tải và cài đặt ngầm bản mới (không cần xác nhận)"
+        )
+        self.chk_auto_update_silent.setToolTip(
+            "Khi mở ứng dụng và định kỳ mỗi ngày 1 lần (24 giờ), phần mềm tự kiểm tra Server;\n"
+            "nếu có bản mới sẽ tự tải về, kiểm tra SHA-256, cài đè ngầm và tự mở lại."
+        )
+        update_box.addLayout(update_row)
+        update_box.addWidget(self.chk_auto_update_silent)
 
         label_style = "font-size: 14px; font-weight: bold; color: #0f172a;"
         l_rnum = QLabel("Chọn Phòng Khám:")
@@ -332,7 +344,7 @@ class SettingsWindow(QWidget):
         form_layout.addRow(l_hub_ip, hub_ip_row)
         form_layout.addRow(l_tts, self.chk_tts_enabled)
         form_layout.addRow(l_vol, vol_row)
-        form_layout.addRow(l_upd, update_row)
+        form_layout.addRow(l_upd, update_box)
 
         layout.addLayout(form_layout)
         layout.addStretch()
@@ -627,6 +639,9 @@ class SettingsWindow(QWidget):
         tts_enabled = str(self.config.get("tts_enabled", "1")) != "0"
         self.chk_tts_enabled.setChecked(tts_enabled)
 
+        auto_upd_silent = str(self.config.get("auto_update_silent", "1")) != "0"
+        self.chk_auto_update_silent.setChecked(auto_upd_silent)
+
         try:
             vol = int(self.config.get("tts_volume", "100"))
         except ValueError:
@@ -646,6 +661,7 @@ class SettingsWindow(QWidget):
         self.config.set("speaker_hub_ip", self.hub_ip_input.text().strip() or DEFAULT_SPEAKER_HUB_IP)
         self.config.set("tts_enabled", "1" if self.chk_tts_enabled.isChecked() else "0")
         self.config.set("tts_volume", str(self.slider_volume.value()))
+        self.config.set("auto_update_silent", "1" if self.chk_auto_update_silent.isChecked() else "0")
 
         self.config_saved.emit()
         self.close()

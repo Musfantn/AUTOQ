@@ -20,10 +20,11 @@ import firestore_queue
 from firestore_client import firestore_list, doc_to_dict, doc_id_from_name, is_quota_exceeded
 from firestore_sync import fetch_all_personnel, fetch_today_room_assignments
 from oncall_manager import OnCallManager
+from config_manager import ConfigManager
 from chat_service import ChatService
 from chat_window import ChatWindow, ChatToastPopup
 from version import APP_VERSION
-from updater import UpdateCheckWorker, UpdateDialog, AdminPublishUpdateDialog
+from updater import UpdateDialog, AdminPublishUpdateDialog, SilentAutoUpdater
 from user_guide_dialog import UserGuideDialog
 from speaker_hub import (
     ALL_ROOM_IDS,
@@ -695,8 +696,14 @@ class AdminApp(QMainWindow):
         QTimer.singleShot(250, lambda: self.sync_personnel_and_assignments_async(silent=True))
 
         self._latest_update_meta = None
-        self._update_check_worker = None
-        QTimer.singleShot(4500, self._check_update_silently)
+        self.auto_updater = SilentAutoUpdater(
+            is_enabled_callback=lambda: str(ConfigManager().get("auto_update_silent", "1")) != "0",
+            parent=self,
+        )
+        self.auto_updater.update_detected.connect(self._on_auto_update_detected)
+        self.auto_updater.download_progress.connect(self._on_auto_update_progress)
+        self.auto_updater.status_changed.connect(self._on_auto_update_status)
+        self.auto_updater.start()
 
     def _update_clock(self):
         now = datetime.now()
@@ -713,25 +720,22 @@ class AdminApp(QMainWindow):
         dlg = UserGuideDialog(parent=self)
         dlg.exec()
 
-    def _check_update_silently(self):
-        if not self.isVisible():
-            return
-        if self._update_check_worker and self._update_check_worker.isRunning():
-            return
-        self._update_check_worker = UpdateCheckWorker()
-        self._update_check_worker.checked.connect(self._on_silent_update_checked)
-        self._update_check_worker.start()
-
-    def _on_silent_update_checked(self, meta: dict, has_new: bool):
+    def _on_auto_update_detected(self, meta: dict):
         self._latest_update_meta = meta
-        if has_new:
-            ver = meta.get("latest_version", "")
-            self.btn_check_update.setText(f"⬆️ Có bản mới v{ver}!")
-            self.btn_check_update.setStyleSheet(
-                "QPushButton { background-color: #ea580c; color: #ffffff; font-size: 12px; "
-                "font-weight: bold; padding: 6px 12px; border-radius: 6px; }"
-                "QPushButton:hover { background-color: #c2410c; }"
-            )
+        ver = meta.get("latest_version", "")
+        self.btn_check_update.setText(f"⬇️ Bản mới v{ver}...")
+        self.btn_check_update.setStyleSheet(
+            "QPushButton { background-color: #ea580c; color: #ffffff; font-size: 12px; "
+            "font-weight: bold; padding: 6px 12px; border-radius: 6px; }"
+            "QPushButton:hover { background-color: #c2410c; }"
+        )
+
+    def _on_auto_update_progress(self, ver: str, pct: int):
+        self.btn_check_update.setText(f"⬇️ Đang tải v{ver} ({pct}%)")
+
+    def _on_auto_update_status(self, msg: str):
+        if msg:
+            self.btn_check_update.setToolTip(msg)
 
     def open_admin_update_dialog(self):
         dlg = UpdateDialog(initial_meta=self._latest_update_meta, parent=self)
@@ -1631,8 +1635,8 @@ class AdminApp(QMainWindow):
             self.timer_poll.stop()
         if hasattr(self, "chat_service"):
             self.chat_service.stop()
-        if hasattr(self, "_update_check_worker") and self._update_check_worker and self._update_check_worker.isRunning():
-            self._update_check_worker.wait(1000)
+        if hasattr(self, "auto_updater"):
+            self.auto_updater.stop()
         for child_w in ("chat_window", "chat_toast"):
             w = getattr(self, child_w, None)
             if w is not None:
